@@ -1,13 +1,16 @@
-// One place that tells the owner something went wrong. sendAlert goes to every channel that is set up
+// One place that tells the owner something happened. sendAlert goes to every channel that is set up
 // (the Telegram chat and/or Gmail); one channel failing never stops the other. alertFailures finds
-// new failed posts and missed runs in the saved state and sends each one once.
+// new events in the saved state (failed or unclear posts, missed runs, published posts), puts each in a
+// waiting list once, and deliverAlerts sends what is waiting. A channel that fails is tried again on the
+// next check; a channel that worked is never sent to twice.
 import { type Env, effectiveEnv } from './secrets.ts';
 import { botSettings, type SettingsStore } from './telegram.ts';
 import { emailSettings, sendEmail, gmailTransport, type TransportFactory } from './email.ts';
 
 type Json = Record<string, any>;
 export type Lang = 'en' | 'he';
-export type AlertKind = 'post_failed' | 'post_unclear' | 'run_missed' | 'run_failed' | 'other';
+export type AlertKind = 'post_failed' | 'post_unclear' | 'post_published' | 'run_missed' | 'run_failed' | 'key_broken' | 'key_fixed' | 'other';
+export type Channel = 'telegram' | 'email';
 
 export interface AlertOptions {
   env: Env;
@@ -16,23 +19,34 @@ export interface AlertOptions {
   log?: (text: string) => void;
   makeTransport?: TransportFactory;
   lang?: Lang;
+  /** Send only on these channels (used to retry the ones that failed). */
+  only?: Channel[];
 }
 export interface AlertResult { telegram: 'sent' | 'failed' | 'off'; email: 'sent' | 'failed' | 'off' }
 
 const SUBJECTS: Record<Lang, Record<AlertKind, string>> = {
   en: { post_failed: 'Alfred Studio: a post failed', post_unclear: 'Alfred Studio: a post may have failed', run_missed: 'Alfred Studio: a scheduled run was missed',
-    run_failed: 'Alfred Studio: a scheduled run failed', other: 'Alfred Studio: alert' },
+    run_failed: 'Alfred Studio: a scheduled run failed', post_published: 'Alfred Studio: a post was published',
+    key_broken: 'Alfred Studio: a connection is broken', key_fixed: 'Alfred Studio: a connection works again', other: 'Alfred Studio: alert' },
   he: { post_failed: 'Alfred Studio: פוסט נכשל', post_unclear: 'Alfred Studio: ייתכן שפוסט נכשל', run_missed: 'Alfred Studio: הרצה מתוזמנת הוחמצה',
-    run_failed: 'Alfred Studio: הרצה מתוזמנת נכשלה', other: 'Alfred Studio: התראה' },
+    run_failed: 'Alfred Studio: הרצה מתוזמנת נכשלה', post_published: 'Alfred Studio: פוסט פורסם',
+    key_broken: 'Alfred Studio: חיבור מקולקל', key_fixed: 'Alfred Studio: החיבור עובד שוב', other: 'Alfred Studio: התראה' },
 };
 
 /** Saved keys win over the server's environment. A key file that cannot be read is ignored. */
-const withSaved = (env: Env): Env => { try { return effectiveEnv(env); } catch { return env; } };
+export const withSaved = (env: Env): Env => { try { return effectiveEnv(env); } catch { return env; } };
 
 /** The link to the studio, from STUDIO_PUBLIC_URL or the first allowed origin; '' when unknown. */
 export function studioLink(env: Env, hash = 'activity'): string {
   const base = String(env.STUDIO_PUBLIC_URL || String(env.ALLOWED_ORIGINS ?? '').split(',')[0] || '').trim().replace(/\/+$/, '');
   return /^https?:\/\//.test(base) ? `${base}/#${hash}` : '';
+}
+
+/** True when at least one channel can receive alerts. */
+export async function alertsConfigured(env: Env, store: { readText?(file: string): Promise<{ text: string; sha: string } | null> }, log?: (text: string) => void): Promise<boolean> {
+  const settingsStore = { readText: (file: string) => store.readText ? store.readText(file) : Promise.resolve(null) } as SettingsStore;
+  const bot = await botSettings({ env, store: settingsStore, log: (log ?? console.log) as any });
+  return (bot.enabled && Boolean(bot.token) && Boolean(bot.users[0])) || Boolean(emailSettings(env));
 }
 
 /** Send one alert to every set-up channel. Never throws. */
@@ -45,7 +59,7 @@ export async function sendAlert(kind: AlertKind, text: string, links: string[], 
     const store = { readText: (file: string) => options.store?.readText ? options.store.readText(file) : Promise.resolve(null) } as SettingsStore;
     const bot = await botSettings({ env, store, log: log as any });
     const chatId = bot.users[0];
-    if (bot.enabled && bot.token && chatId) {
+    if (bot.enabled && bot.token && chatId && (!options.only || options.only.includes('telegram'))) {
       result.telegram = 'failed';
       const response = await (options.fetchFn ?? fetch)(`https://api.telegram.org/bot${bot.token}/sendMessage`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(20000),
@@ -59,7 +73,7 @@ export async function sendAlert(kind: AlertKind, text: string, links: string[], 
   }
   try {
     const settings = emailSettings(env);
-    if (settings) {
+    if (settings && (!options.only || options.only.includes('email'))) {
       const sent = await sendEmail(settings, { subject: SUBJECTS[options.lang ?? 'en'][kind], text: body }, options.makeTransport ?? gmailTransport);
       result.email = sent.ok ? 'sent' : 'failed';
       if (!sent.ok) log(`Email alert failed: ${sent.error}`);
@@ -75,61 +89,133 @@ export interface AlertStore { read(): Promise<{ state: Json }>; readText?(file: 
 
 const oneLine = (text: unknown, max = 200): string => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
-interface Pending { key: string; kind: AlertKind; text: Record<Lang, string>; link: string }
+export interface Pending { key: string; kind: AlertKind; text: Record<Lang, string>; links: string[] }
+/** An alert waiting in the saved state until every set-up channel has it. */
+interface Queued extends Pending { sent: Channel[]; tries: number }
 
-/** Failures in the saved state, each with a key that stays the same for the same failure. */
+const MAX_TRIES = 30;
+
+const facebookPage = (env: Env): string => env.FB_PAGE_ID ? `https://www.facebook.com/${String(env.FB_PAGE_ID).trim()}` : '';
+const recent = (value: unknown, now: Date): boolean => {
+  const time = Date.parse(String(value ?? ''));
+  return !Number.isFinite(time) || now.getTime() - time <= 24 * 60 * 60 * 1000;
+};
+
+/** Failures and publications in the saved state, each with a key that stays the same for the same event. */
 function pendingAlerts(state: Json, now: Date, env: Env): Pending[] {
   const found: Pending[] = [];
+  const studio = studioLink(env);
   for (const draft of (state.drafts ?? []) as Json[]) {
-    // A Facebook publish error is saved as "uncertain" (with an error), so it counts as a failure too.
-    if (draft.status !== 'failed' && !(draft.status === 'uncertain' && draft.error)) continue;
-    const error = oneLine(draft.error) || 'unknown error';
-    const unclear = draft.status === 'uncertain';
     const caption = oneLine(draft.text, 60);
     const image = oneLine(draft.source?.name, 100);
     const post = (lang: Lang) => [caption && (lang === 'he' ? `פוסט: ${caption}` : `Post: ${caption}`),
       image && (lang === 'he' ? `תמונה: ${image}` : `Image: ${image}`)].filter(Boolean).join('\n');
-    const en = `A post ${unclear ? 'failed (result unclear)' : 'failed'} (${draft.id}): ${error}\n${post('en')}`.trim();
-    const he = `פוסט ${unclear ? 'נכשל (התוצאה לא ברורה)' : 'נכשל'} (${draft.id}): ${error}\n${post('he')}`.trim();
-    found.push({ key: `draft:${draft.id}:${draft.attempt_id ?? ''}:${error}`, kind: unclear ? 'post_unclear' : 'post_failed',
-      text: { en, he }, link: studioLink(env) });
+    const problem = (status: string, error: string, key: string, where: 'Facebook' | 'Instagram'): Pending => {
+      const unclear = status === 'uncertain';
+      const he = where === 'Facebook' ? 'פייסבוק' : 'אינסטגרם';
+      const en = unclear
+        ? `A post to ${where} is unclear: it may or may not be live (${draft.id}).\nWhat happened: ${error}\n${post('en')}\nWhat to do: check the ${where} page, then in the studio open the post and use Check, Mark as published, or Retry.`
+        : `A post to ${where} failed (${draft.id}).\nWhy: ${error}\n${post('en')}\nWhat to do: open the studio and Retry the post.`;
+      const hebrew = unclear
+        ? `התוצאה של פוסט ב${he} לא ברורה: ייתכן שהוא פורסם וייתכן שלא (${draft.id}).\nמה קרה: ${error}\n${post('he')}\nמה לעשות: בדקו את הדף ב${he}, ואז בסטודיו פתחו את הפוסט ובחרו בדיקה, סימון כפורסם או ניסיון חוזר.`
+        : `פוסט ב${he} נכשל (${draft.id}).\nסיבה: ${error}\n${post('he')}\nמה לעשות: פתחו את הסטודיו ובחרו ניסיון חוזר.`;
+      return { key, kind: unclear ? 'post_unclear' : 'post_failed', text: { en, he: hebrew },
+        links: unclear ? [facebookPage(env), studio] : [studio] };
+    };
+    // A Facebook publish error is saved as "uncertain" (with an error), so it counts as a failure too.
+    if (draft.status === 'failed' || (draft.status === 'uncertain' && draft.error)) {
+      const instagramOnly = Array.isArray(draft.targets) && draft.targets.length === 1 && draft.targets[0] === 'instagram';
+      found.push(problem(draft.status, oneLine(draft.error_detail || draft.error) || 'unknown error',
+        `draft:${draft.id}:${draft.attempt_id ?? ''}:${oneLine(draft.error) || 'unknown error'}`, instagramOnly ? 'Instagram' : 'Facebook'));
+      continue;
+    }
+    const ig = draft.instagram as Json | undefined;
+    if (['published', 'processing'].includes(draft.status) && ig && ['failed', 'uncertain'].includes(ig.status)) {
+      const error = oneLine(ig.error) || 'unknown error';
+      found.push(problem(ig.status, error, `ig:${draft.id}:${draft.attempt_id ?? ''}:${error}`, 'Instagram'));
+    }
+    if (draft.status === 'published' && recent(draft.published_at, now)) {
+      // Wait for Instagram to finish when the post also goes there, so the note has both links once.
+      const targets: string[] = draft.targets ?? [];
+      if (targets.includes('instagram') && (!ig || ig.status === 'processing' || ig.status === 'skipped')) continue;
+      const fb = oneLine(draft.facebook_url, 300);
+      const igUrl = ig?.status === 'published' ? oneLine(ig.url, 300) : '';
+      found.push({ key: `published:${draft.id}:${draft.attempt_id ?? ''}`, kind: 'post_published',
+        text: { en: `A post was published${fb ? ' on Facebook' : ''}${igUrl ? (fb ? ' and Instagram' : ' on Instagram') : ''}.\n${post('en')}`.trim(),
+          he: `פוסט פורסם${fb ? ' בפייסבוק' : ''}${igUrl ? (fb ? ' ובאינסטגרם' : ' באינסטגרם') : ''}.\n${post('he')}`.trim() },
+        links: [fb, igUrl] });
+    }
   }
   for (const run of (state.missed_runs ?? []) as Json[]) {
     if (run.status !== 'missed' && run.status !== 'failed') continue;
-    const created = Date.parse(run.created_at);
-    if (Number.isFinite(created) && now.getTime() - created > 24 * 60 * 60 * 1000) continue; // Old news.
+    if (!recent(run.created_at, now)) continue; // Old news.
     const error = oneLine(run.error);
     const failed = run.status === 'failed';
     const name = run.name || run.schedule_id;
-    found.push({ key: `missed:${run.id}:${run.status}`, kind: failed ? 'run_failed' : 'run_missed', link: studioLink(env),
-      text: { en: `Scheduled run "${name}" ${failed ? 'failed' : 'was missed'} (${run.slot})${error ? `: ${error}` : '.'}`,
-        he: `ההרצה המתוזמנת "${name}" ${failed ? 'נכשלה' : 'הוחמצה'} (${run.slot})${error ? `: ${error}` : '.'}` } });
+    found.push({ key: `missed:${run.id}:${run.status}`, kind: failed ? 'run_failed' : 'run_missed', links: [studio],
+      text: { en: `Scheduled run "${name}" ${failed ? 'failed' : 'was missed'}.\nSlot: ${run.slot}\nWhy: ${error || 'The studio could not run it on time, so nothing was posted.'}\nWhat to do: open Needs attention in the studio to recover it.`,
+        he: `ההרצה המתוזמנת "${name}" ${failed ? 'נכשלה' : 'הוחמצה'}.\nמועד: ${run.slot}\nסיבה: ${error || 'הסטודיו לא הצליח להריץ אותה בזמן ולכן לא פורסם דבר.'}\nמה לעשות: פתחו את "דורש טיפול" בסטודיו כדי לשחזר.` } });
   }
   return found;
 }
 
-/** Tell the owner about new failures, once each, on every set-up channel. Does nothing when none is set up. Never throws. */
+/** Put new events in the waiting list, once each: a key that was queued before is never queued again. Runs inside a store change. */
+export function queueAlerts(state: Json, items: Pending[]): number {
+  const told: string[] = state.alerted ?? [];
+  const fresh = items.filter(item => !told.includes(item.key));
+  if (!fresh.length) return 0;
+  state.alerted = [...told, ...fresh.map(item => item.key)].slice(-500);
+  state.alert_outbox = [...(state.alert_outbox ?? []), ...fresh.map(item => ({ ...item, sent: [], tries: 0 }))].slice(-60);
+  return fresh.length;
+}
+
+// One delivery at a time per store, so a retry can never overlap with another and send twice.
+const lines = new WeakMap<object, Promise<unknown>>();
+
+/** Send what is waiting. A channel that fails is tried again next time; one that worked is not sent to again. Never throws. */
+export function deliverAlerts(store: AlertStore, options: AlertOptions): Promise<void> {
+  const previous = lines.get(store) ?? Promise.resolve();
+  const run = previous.then(() => deliverNow(store, options));
+  lines.set(store, run);
+  return run;
+}
+
+async function deliverNow(store: AlertStore, options: AlertOptions): Promise<void> {
+  const log = options.log ?? console.log;
+  try {
+    const settingsStore = { readText: (file: string) => store.readText ? store.readText(file) : Promise.resolve(null) } as SettingsStore;
+    const waiting = ((await store.read()).state.alert_outbox ?? []) as Queued[];
+    if (!waiting.length) return;
+    const lang = options.lang ?? 'en';
+    const results: Record<string, { sent: Channel[]; done: boolean }> = {};
+    for (const item of waiting.slice(0, 10)) {
+      const only = (['telegram', 'email'] as Channel[]).filter(channel => !item.sent.includes(channel));
+      const result = await sendAlert(item.kind, item.text[lang] ?? item.text.en, item.links, { ...options, store: settingsStore, lang, only });
+      results[item.key] = { sent: [...item.sent, ...only.filter(channel => result[channel] === 'sent')],
+        done: only.every(channel => result[channel] !== 'failed') };
+    }
+    await store.change((state: Json) => {
+      state.alert_outbox = ((state.alert_outbox ?? []) as Queued[]).flatMap(item => {
+        const result = results[item.key];
+        if (!result) return [item];
+        if (result.done || item.tries + 1 >= MAX_TRIES) return [];
+        return [{ ...item, sent: result.sent, tries: item.tries + 1 }];
+      });
+    });
+  } catch {
+    log('Alert failed.');
+  }
+}
+
+/** Tell the owner about new events, once each, and retry any that did not get through. Does nothing when no channel is set up. Never throws. */
 export async function alertFailures(store: AlertStore, options: AlertOptions & { now?: Date }): Promise<void> {
   const log = options.log ?? console.log;
   try {
     const env = withSaved(options.env);
-    const settingsStore = { readText: (file: string) => store.readText ? store.readText(file) : Promise.resolve(null) } as SettingsStore;
-    const bot = await botSettings({ env, store: settingsStore, log: log as any });
-    const telegramOn = bot.enabled && Boolean(bot.token) && Boolean(bot.users[0]);
-    if (!telegramOn && !emailSettings(env)) return;
+    if (!await alertsConfigured(env, store, log)) return;
     const now = options.now ?? new Date();
-    // Mark them as told first, so the same failure is never sent twice.
-    const fresh = await store.change((state: Json) => {
-      const told: string[] = state.alerted ?? [];
-      const pending = pendingAlerts(state, now, env).filter(item => !told.includes(item.key));
-      if (!pending.length) return [] as Pending[];
-      state.alerted = [...told, ...pending.map(item => item.key)].slice(-300);
-      return pending;
-    });
-    const lang = options.lang ?? 'en';
-    for (const item of fresh.slice(0, 5)) {
-      await sendAlert(item.kind, item.text[lang], [item.link], { ...options, store: settingsStore, lang });
-    }
+    await store.change((state: Json) => { queueAlerts(state, pendingAlerts(state, now, env)); });
+    await deliverAlerts(store, options);
   } catch {
     log('Alert failed.');
   }

@@ -33,11 +33,11 @@ describe('project layout', () => {
     for (const name of ['prompts.json', 'caption_styles.json']) expect(fs.existsSync(path.join(root, 'config', name))).toBe(true);
   });
 
-  it('lib/ is flat and has at most 17 files', () => {
+  it('lib/ is flat and has at most 18 files', () => {
     const entries = fs.readdirSync(path.join(root, 'lib'), { withFileTypes: true });
     expect(entries.filter((e) => e.isDirectory())).toEqual([]);
     expect(entries.every((e) => e.name.endsWith('.ts'))).toBe(true);
-    expect(entries.length).toBeLessThanOrEqual(17);
+    expect(entries.length).toBeLessThanOrEqual(18);
   });
 
   it('the tests are all in test/ (unit tests flat, browser tests in test/browser)', () => {

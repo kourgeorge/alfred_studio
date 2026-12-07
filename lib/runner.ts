@@ -8,6 +8,7 @@ import { isDue } from './schedule.ts';
 import { RunError, safeError } from './util.ts';
 import { notify as telegramNotify } from './telegram.ts';
 import { alertFailures } from './alerts.ts';
+import { checkHealth } from './health.ts';
 import type { Studio } from './studio.ts';
 
 type Json = Record<string, any>;
@@ -30,6 +31,8 @@ export interface RunnerOptions {
   notify?: (command: Json, error?: string | null) => Promise<void>;
   /** Tell the Telegram owner chat about new failures (once each). Never throws. */
   alert?: () => Promise<void>;
+  /** Check the keys (Facebook, Instagram, OpenAI, Drive) and alert on a change. force: right before a scheduled run. */
+  health?: (force: boolean) => Promise<void>;
   checkEveryMs?: number;
 }
 
@@ -40,6 +43,7 @@ export class Runner {
   private log: (text: string) => void;
   private notifyChat: (command: Json, error?: string | null) => Promise<void>;
   private alertOwner: () => Promise<void>;
+  private checkKeys: (force: boolean) => Promise<void>;
   private every: number;
   /** The language of the last command that named one (he or en); alerts use it. */
   private lang: 'en' | 'he' = 'en';
@@ -59,6 +63,8 @@ export class Runner {
     this.every = options.checkEveryMs ?? CHECK_EVERY_MS;
     this.alertOwner = options.alert ?? (() =>
       alertFailures(this.store, { env: this.env(), log: this.log, now: this.now(), lang: this.lang }));
+    this.checkKeys = options.health ?? (force =>
+      checkHealth(this.store, { env: this.env(), log: this.log, now: this.now(), lang: this.lang, force }));
     this.notifyChat = options.notify ?? ((command, error) =>
       telegramNotify(command, this.store, { env: this.env(), log: this.log }, error));
   }
@@ -106,6 +112,11 @@ export class Runner {
     try { await this.alertOwner(); } catch { this.log('Alert failed.'); }
   }
 
+  /** The key check never breaks a run. Every minute it only retries unsent alerts; the keys are looked at every 6 hours. */
+  private async healthSafely(force: boolean): Promise<void> {
+    try { await this.checkKeys(force); } catch { this.log('Health check failed.'); }
+  }
+
   private async runCommand(command: Json): Promise<void> {
     {
       await this.captureSettings();
@@ -149,7 +160,8 @@ export class Runner {
       } catch {
         due = false; // Trouble reading the state counts as nothing due.
       }
-      if (!due) return;
+      if (!due) { await this.healthSafely(false); return; }
+      await this.healthSafely(true); // Right before a scheduled run.
       await this.captureSettings();
       try {
         await this.studio.tick(now);
