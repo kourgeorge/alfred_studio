@@ -3,6 +3,8 @@
 // /api/*, the public /media links and the Telegram webhook, and it runs the posting clock (the
 // runner), so commands and the schedule check happen in this one process. Listens on 0.0.0.0
 // behind Caddy. Same session, throttle, origin and size rules as the old gateway.
+// Sessions: a signed token sent as the HttpOnly "studio_session" cookie or an "Authorization: Bearer"
+// header. A change that uses the cookie must come from an allowed origin. Changing SESSION_SECRET signs everyone out.
 //   STUDIO_PORT (default 9470), STUDIO_STATE_DIR, STUDIO_SECRETS_DIR (default: secrets/ in the code folder), STUDIO_PASSWORD, SESSION_SECRET, STUDIO_WEB_DIR
 //   `node server.ts telegram-setup [https://your-gateway.example]` connects the Telegram bot instead.
 import fs from 'node:fs';
@@ -12,7 +14,7 @@ import { pathToFileURL } from 'node:url';
 import fastifyStatic from '@fastify/static';
 import fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { CommandError, validateCommand } from './lib/state.ts';
-import { HttpError, LoginThrottle, UPLOAD_CHUNK, UPLOAD_ID, authenticated, base64Size, clientIp, createSession, parseJson, uploadManifest, validPassword } from './lib/auth.ts';
+import { HttpError, LoginThrottle, REMEMBER_SECONDS, SESSION_SECONDS, UPLOAD_CHUNK, UPLOAD_ID, base64Size, bearerToken, clearedCookie, clientIp, cookieTokens, createSession, parseJson, readSession, sessionCookie, uploadManifest, validPassword, type Session } from './lib/auth.ts';
 import { captureSettings, readSecrets, SecretsError, writeSecret, type Env, SECRET_NAMES, effectiveEnv } from './lib/secrets.ts';
 import { PREVIEW_PREFIX, StoreError, FileStore } from './lib/store.ts';
 import { botSettings, dropBotOpenAi, handleTelegram, type BotDeps, connectTelegram, saveTelegram, telegramStatus, type SettingsDeps } from './lib/telegram.ts';
@@ -93,6 +95,36 @@ export async function createApp(options: AppOptions): Promise<FastifyInstance> {
     if (origin && !allowed.includes(origin)) throw new HttpError(403, 'This origin is not allowed.');
   }
 
+  // ---- sessions: Bearer header (Telegram, scripts) or the HttpOnly cookie (the dashboard) ----
+  const secureRequest = (request: FastifyRequest): boolean =>
+    String(request.headers['x-forwarded-proto'] ?? '').split(',')[0]?.trim().toLowerCase() === 'https';
+  /** The cookie is only set over HTTPS, or over plain http on this machine (local development). */
+  const cookieAllowed = (request: FastifyRequest): boolean => secureRequest(request)
+    || /^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/i.test(String(request.headers.host ?? ''));
+  // Signed-out sessions, kept until they would have ended anyway (in memory: a restart forgets them).
+  const revoked = new Map<string, number>();
+  const isRevoked = (session: Session): boolean => {
+    const seconds = Math.floor(Date.now() / 1000);
+    for (const [nonce, exp] of revoked) if (exp <= seconds) revoked.delete(nonce);
+    return Boolean(session.nonce) && revoked.has(session.nonce);
+  };
+  /** The request's session, and whether it came from the cookie. A Bearer header, when sent, is the only one looked at. */
+  const sessionOf = (request: FastifyRequest): { session: Session; cookie: boolean } | null => {
+    const bearer = bearerToken(request.headers.authorization);
+    const tokens = bearer ? [bearer] : cookieTokens(request.headers.cookie);
+    for (const token of tokens) {
+      const session = readSession(token, env());
+      if (session && !isRevoked(session)) return { session, cookie: !bearer };
+    }
+    return null;
+  };
+  /** A change sent with the cookie must come from the studio page (or an allowed origin), never from another site. */
+  const fromPage = (request: FastifyRequest): boolean => {
+    const origin = request.headers.origin;
+    if (origin) return allowedOrigins(request).includes(origin);
+    return request.headers['sec-fetch-site'] === 'same-origin';
+  };
+
   const wantsPage = (request: FastifyRequest): boolean => hasPage && ['GET', 'HEAD'].includes(request.method)
     && String(request.headers.accept ?? '').includes('text/html');
 
@@ -113,8 +145,15 @@ export async function createApp(options: AppOptions): Promise<FastifyInstance> {
       throttle.check(clientIp(request.headers, request.ip));
       return;
     }
-    if (!authenticated(request.headers.authorization, env()))
-      throw new HttpError(401, 'Your session has ended. Enter your password to open the studio.');
+    const unsafe = !['GET', 'HEAD'].includes(request.method);
+    if (pathOf(request) === '/api/logout' && request.method === 'POST') {
+      // Signing out works even after the session ended, but only from the studio page or with the Bearer token.
+      if (!bearerToken(request.headers.authorization) && !fromPage(request)) throw new HttpError(403, 'This request must come from the studio page.');
+      return;
+    }
+    const found = sessionOf(request);
+    if (!found) throw new HttpError(401, 'Your session has ended. Enter your password to open the studio.');
+    if (found.cookie && unsafe && !fromPage(request)) throw new HttpError(403, 'This request must come from the studio page.');
   });
 
   app.setErrorHandler((error: Error & { statusCode?: number }, request, reply) => {
@@ -161,7 +200,31 @@ export async function createApp(options: AppOptions): Promise<FastifyInstance> {
   app.post('/api/login', async (request, reply) => {
     const value = body(request);
     if (!validPassword(value?.password, env())) throw new HttpError(401, 'Incorrect password. Please try again.');
-    return json(reply, { token: createSession(env()), backend: 'local' });
+    // "Stay signed in": 30 days with a lasting cookie. Otherwise 8 hours and a cookie that ends with the browser.
+    const remember = value?.remember === true;
+    const token = createSession(env(), Date.now(), remember ? REMEMBER_SECONDS : SESSION_SECONDS);
+    const cookie = cookieAllowed(request);
+    if (cookie) reply.header('Set-Cookie', sessionCookie(token, { secure: secureRequest(request), remember }));
+    return json(reply, { token, backend: 'local', remember, cookie });
+  });
+
+  // Is this browser signed in? The page asks on load, so a reload skips the login screen.
+  app.get('/api/session', async (request, reply) => {
+    const found = sessionOf(request);
+    return json(reply, { signed_in: true, expires_at: new Date((found?.session.exp ?? 0) * 1000).toISOString() });
+  });
+
+  // Sign out: the cookie is removed and this session stops working here.
+  app.post('/api/logout', async (request, reply) => {
+    const tokens = [bearerToken(request.headers.authorization), ...cookieTokens(request.headers.cookie)].filter(Boolean);
+    for (const token of tokens) {
+      const session = readSession(token, env());
+      if (!session?.nonce) continue;
+      if (revoked.size >= 4096) revoked.delete(revoked.keys().next().value as string);
+      revoked.set(session.nonce, session.exp);
+    }
+    reply.header('Set-Cookie', clearedCookie(secureRequest(request)));
+    return json(reply, null, 204);
   });
 
   // ---- state and previews ----

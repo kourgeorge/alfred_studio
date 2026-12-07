@@ -105,7 +105,7 @@ test('a failed chunk upload retries with the same file and dispatches only its r
   expect(requests.filter(r=>r.path.endsWith('/parts/0')).map(r=>r.path)).toEqual([`/api/uploads/${sent.upload_id}/parts/0`,`/api/uploads/${sent.upload_id}/parts/0`]);
   expect(manifest.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
   expect(Buffer.concat([...parts.values()].map(content=>Buffer.from(content,'base64')))).toEqual(bytes);
-  expect(requests.filter(r=>r.path!=='/api/login').every(r=>r.auth==='Bearer test-session')).toBeTruthy();
+  expect(requests.filter(r=>r.path!=='/api/login'&&r.path!=='/api/session').every(r=>r.auth==='Bearer test-session')).toBeTruthy();
   await page.locator('#caption').fill('Reviewed text');
   await page.getByRole('button',{name:'Schedule post',exact:true}).click();
   await page.locator('#post-date').fill('2099-10-02T10:30');
@@ -134,7 +134,7 @@ test('saved uploaded video plays through authenticated storage after a fresh log
   expect(reads).toEqual(['Bearer test-session']);
   const url=await player.getAttribute('src');
   await page.getByRole('button',{name:'Close dialog',exact:true}).click();
-  await page.locator('.sidebar').getByRole('button',{name:'Lock studio',exact:true}).click();
+  await page.locator('.sidebar').getByRole('button',{name:'Sign out',exact:true}).click();
   expect(await page.evaluate(async url=>{try{await fetch(url);return true;}catch{return false;}},url)).toBeFalsy();
 });
 
@@ -156,7 +156,7 @@ test('unsupported uploads are rejected and locking cancels a transfer before gen
   await page.getByRole('button',{name:'Generate caption',exact:true}).click();
   await expect(page.locator('#upload-progress')).toBeVisible();
   await expect.poll(()=>Boolean(release)).toBeTruthy();
-  await page.locator('.sidebar').getByRole('button',{name:'Lock studio',exact:true}).click();
+  await page.locator('.sidebar').getByRole('button',{name:'Sign out',exact:true}).click();
   release();
   await expect(page.getByRole('heading',{name:'A space of your own.'})).toBeVisible();
   expect(dispatched).toBeFalsy();

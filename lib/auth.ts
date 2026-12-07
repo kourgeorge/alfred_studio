@@ -1,10 +1,16 @@
 // Sign-in, signed sessions, the login throttle and the request rules (port of gateway/core.js).
 // A session token is base64(json{exp,nonce}) + "." + base64(HMAC-SHA256), keyed with
-// SESSION_SECRET + NUL + STUDIO_PASSWORD, and lasts 8 hours. The browser keeps it in memory only.
+// SESSION_SECRET + NUL + STUDIO_PASSWORD. It lasts 8 hours, or 30 days when the owner ticks
+// "Stay signed in". The browser gets it as an HttpOnly cookie (and in the login answer, for the
+// Bearer header that Telegram and other clients use).
+// Changing SESSION_SECRET (or STUDIO_PASSWORD) ends every session at once: old tokens no longer match.
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Env } from './secrets.ts';
 
 export const SESSION_SECONDS = 8 * 60 * 60;
+/** A "Stay signed in" session. No token may last longer than this. */
+export const REMEMBER_SECONDS = 30 * 24 * 60 * 60;
+export const SESSION_COOKIE = 'studio_session';
 export const MAX_BODY = 65536;
 export const UPLOAD_CHUNK = 2 * 1024 * 1024;
 export const UPLOAD_ID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
@@ -30,28 +36,68 @@ export function validPassword(value: unknown, env: Env): boolean {
   return sameBytes(sign(env, String(env.STUDIO_PASSWORD)), sign(env, value));
 }
 
-export function createSession(env: Env, now = Date.now()): string {
-  const payload = Buffer.from(JSON.stringify({ exp: Math.floor(now / 1000) + SESSION_SECONDS, nonce: randomUUID() }))
+/** A signed session token. `seconds` is SESSION_SECONDS (default) or REMEMBER_SECONDS; nothing longer. */
+export function createSession(env: Env, now = Date.now(), seconds = SESSION_SECONDS): string {
+  const length = Math.min(Math.max(1, Math.floor(seconds)), REMEMBER_SECONDS);
+  const payload = Buffer.from(JSON.stringify({ exp: Math.floor(now / 1000) + length, nonce: randomUUID() }))
     .toString('base64');
   return `${payload}.${sign(env, payload).toString('base64')}`;
 }
 
-/** True for a genuine, unexpired token in an "Authorization: Bearer ..." header. */
-export function authenticated(header: string | undefined, env: Env, now = Date.now()): boolean {
+export interface Session { exp: number; nonce: string }
+
+/** The session in a genuine, unexpired token (at most 30 days left), else null. */
+export function readSession(token: string | undefined, env: Env, now = Date.now()): Session | null {
   try {
-    const text = header ?? '';
-    if (!text.startsWith('Bearer ') || text.length > 1024) return false;
-    const parts = text.slice(7).split('.');
-    if (parts.length !== 2) return false;
+    if (typeof token !== 'string' || !token || token.length > 1024) return null;
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
     const [payload, mac] = parts as [string, string];
     const given = Buffer.from(mac, 'base64');
-    if (given.toString('base64') !== mac || !sameBytes(sign(env, payload), given)) return false;
+    if (given.toString('base64') !== mac || !sameBytes(sign(env, payload), given)) return null;
     const value = JSON.parse(Buffer.from(payload, 'base64').toString('utf8'));
     const seconds = Math.floor(now / 1000);
-    return Number.isInteger(value.exp) && value.exp > seconds && value.exp <= seconds + SESSION_SECONDS;
+    if (!Number.isInteger(value?.exp) || value.exp <= seconds || value.exp > seconds + REMEMBER_SECONDS) return null;
+    return { exp: value.exp, nonce: typeof value.nonce === 'string' ? value.nonce : '' };
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** The token in an "Authorization: Bearer ..." header, or ''. */
+export function bearerToken(header: string | undefined): string {
+  const text = header ?? '';
+  return text.startsWith('Bearer ') && text.length <= 1024 ? text.slice(7) : '';
+}
+
+/** Every value of the session cookie in a Cookie header (a page can end up with more than one). */
+export function cookieTokens(header: string | undefined): string[] {
+  const text = String(header ?? '');
+  if (!text || text.length > 8192) return [];
+  return text.split(';').map(part => part.trim()).filter(part => part.startsWith(`${SESSION_COOKIE}=`))
+    .map(part => part.slice(SESSION_COOKIE.length + 1)).filter(Boolean).slice(0, 4);
+}
+
+/** The Set-Cookie value for a session; `remember` keeps it for 30 days, else until the browser closes. */
+export function sessionCookie(token: string, { secure, remember }: { secure: boolean; remember: boolean }): string {
+  return [`${SESSION_COOKIE}=${token}`, 'Path=/api', 'HttpOnly', 'SameSite=Strict',
+    ...(secure ? ['Secure'] : []), ...(remember ? [`Max-Age=${REMEMBER_SECONDS}`] : [])].join('; ');
+}
+
+/** The Set-Cookie value that removes the session cookie. */
+export function clearedCookie(secure: boolean): string {
+  return [`${SESSION_COOKIE}=`, 'Path=/api', 'HttpOnly', 'SameSite=Strict', ...(secure ? ['Secure'] : []), 'Max-Age=0'].join('; ');
+}
+
+/**
+ * True for a genuine, unexpired token in an "Authorization: Bearer ..." header or in the session cookie.
+ * A plain string is read as the Authorization header.
+ */
+export function authenticated(from: string | undefined | { authorization?: string; cookie?: string }, env: Env, now = Date.now()): boolean {
+  const headers = typeof from === 'object' && from ? from : { authorization: from };
+  const bearer = bearerToken(headers.authorization);
+  if (bearer) return readSession(bearer, env, now) !== null;
+  return cookieTokens(headers.cookie).some(token => readSession(token, env, now) !== null);
 }
 
 /** The visitor's address behind Caddy: the last X-Forwarded-For entry (Caddy adds it), else X-Real-IP, else the socket. */

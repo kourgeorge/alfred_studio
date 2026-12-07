@@ -1,5 +1,7 @@
 // The page and the API are served by the same studio server, so every call is same-origin.
-// Only a short-lived studio session is held in memory. Service credentials stay server-side.
+// The session lives in an HttpOnly cookie the page cannot read, so a reload stays signed in.
+// Only when the server could not set the cookie (plain http away from this machine) is the token held in memory.
+// Service credentials stay server-side.
 import type { State } from '../lib/state.ts';
 import { t } from './i18n/i18n.ts';
 import { ApiError, explainError } from './lib/errors.ts';
@@ -8,16 +10,17 @@ import { ApiError, explainError } from './lib/errors.ts';
 const REQUEST_TIMEOUT_MS = 60_000;
 
 let sessionToken = '';
+let signedIn = false;
 let generation = 0;
 
-export function disconnect(): void { sessionToken = ''; generation++; }
+export function disconnect(): void { sessionToken = ''; signedIn = false; generation++; }
 
 export async function api<T = unknown>(path: string, options: RequestInit = {}): Promise<T> {
   const current = generation;
   let result: Response, text: string;
   try {
     result = await fetch(`/api${path}`, {
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), ...options, cache: 'no-store', credentials: 'omit', redirect: 'error',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), ...options, cache: 'no-store', credentials: 'same-origin', redirect: 'error',
       headers: { 'Content-Type': 'application/json', ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}) },
     });
     text = await result.text();
@@ -31,7 +34,7 @@ export async function api<T = unknown>(path: string, options: RequestInit = {}):
   try { body = text ? JSON.parse(text) as { error?: string } : null; }
   catch { throw new ApiError(t('The studio connection is unavailable. Please try again shortly.'), { status: result.status, network: true, detail: `${path}: HTTP ${result.status}, the answer was not JSON` }); }
   if (!result.ok) {
-    if (result.status === 401 && sessionToken) {
+    if (result.status === 401 && signedIn) {
       disconnect();
       window.dispatchEvent(new Event('studio-locked'));
     }
@@ -40,13 +43,35 @@ export async function api<T = unknown>(path: string, options: RequestInit = {}):
   return body as T;
 }
 
-export async function connect(password: string): Promise<void> {
+/** Sign in. `remember` asks for a 30-day session; otherwise it ends after 8 hours or when the browser closes. */
+export async function connect(password: string, remember = true): Promise<void> {
   disconnect();
   try {
-    const info = await api<{ token?: string }>('/login', { method: 'POST', body: JSON.stringify({ password }) });
+    const info = await api<{ token?: string; cookie?: boolean }>('/login', { method: 'POST', body: JSON.stringify({ password, remember }) });
     if (!info?.token) throw new Error(t('The studio connection returned an invalid session.'));
-    sessionToken = info.token;
+    // With the cookie set, the token is not kept where page scripts could read it.
+    sessionToken = info.cookie === true ? '' : info.token;
+    signedIn = true;
   } catch (error) { disconnect(); throw error; }
+}
+
+/** On page load: true when the browser still has a valid session cookie. */
+export async function resume(): Promise<boolean> {
+  try {
+    const info = await api<{ signed_in?: boolean }>('/session');
+    signedIn = info?.signed_in === true;
+  } catch { signedIn = false; }
+  return signedIn;
+}
+
+/** Sign out: the server removes the cookie and ends this session. Never fails. */
+export async function signOut(): Promise<void> {
+  const token = sessionToken;
+  disconnect();
+  try {
+    await fetch('/api/logout', { method: 'POST', cache: 'no-store', credentials: 'same-origin', redirect: 'error',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  } catch { /* On purpose: the page is locked either way. */ }
 }
 
 export const readState = (): Promise<State> => api<State>('/state');
@@ -58,7 +83,7 @@ export function loadPreview(id: string): Promise<string | null> {
   if (!preview) {
     const current = generation;
     preview = fetch(`/api/previews/${encodeURIComponent(id)}`, {
-      cache: 'force-cache', credentials: 'omit', redirect: 'error',
+      cache: 'force-cache', credentials: 'same-origin', redirect: 'error',
       headers: sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {},
     }).then(async result => {
       if (!result.ok || current !== generation) throw new Error('unavailable');

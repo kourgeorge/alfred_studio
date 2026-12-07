@@ -8,8 +8,8 @@ import { Login } from '../web/pages/Login.tsx';
 beforeEach(() => { window.scrollTo = vi.fn(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); location.hash = ''; });
 
-const typePassword = (value: string) => {
-  fireEvent.change(screen.getByLabelText('Password'), { target: { value } });
+const typePassword = async (value: string) => {
+  fireEvent.change(await screen.findByLabelText('Password'), { target: { value } });
   fireEvent.click(screen.getByRole('button', { name: /Open studio/ }));
 };
 
@@ -18,14 +18,24 @@ describe('Login page', () => {
     const onSubmit = vi.fn(async () => {});
     render(<Login onSubmit={onSubmit} onLanguage={() => {}} />);
     expect(screen.getByRole('heading', { name: 'A space of your own.' })).toBeTruthy();
-    typePassword('open sesame');
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('open sesame'));
+    await typePassword('open sesame');
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('open sesame', true));
+  });
+
+  it('"Stay signed in for 30 days" is on by default and can be turned off', async () => {
+    const onSubmit = vi.fn(async () => {});
+    render(<Login onSubmit={onSubmit} onLanguage={() => {}} />);
+    const box = screen.getByLabelText('Stay signed in for 30 days') as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    fireEvent.click(box);
+    await typePassword('open sesame');
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('open sesame', false));
   });
 
   it('shows the error and lets the owner try again', async () => {
     const onSubmit = vi.fn(async () => { throw new Error('That password is not right.'); });
     render(<Login onSubmit={onSubmit} onLanguage={() => {}} />);
-    typePassword('wrong');
+    await typePassword('wrong');
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('That password is not right.'));
     const button = screen.getByRole('button', { name: /Open studio/ }) as HTMLButtonElement;
     expect(button.disabled).toBe(false);
@@ -43,8 +53,10 @@ describe('App sign in', () => {
     ...emptyState(),
     drafts: [{ id: 'd1', type: 'image', status: 'draft', revision: 1, created_at: '2026-01-10T00:00:00Z', source: { name: 'photo.jpg' }, text: 'A caption', preview: null }],
   };
-  function stubServer(login: Response) {
-    const fetchMock = vi.fn(async (url: string) => {
+  function stubServer(login: Response, session = new Response(JSON.stringify({ error: 'Your session has ended.' }), { status: 401 })) {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url === '/api/session') return session.clone();
+      if (url === '/api/logout') return new Response(null, { status: 204 });
       if (url === '/api/login') return login.clone();
       if (url === '/api/state') return new Response(JSON.stringify(state));
       return new Response('null', { status: 404 });
@@ -56,16 +68,56 @@ describe('App sign in', () => {
   it('opens the Overview after a good password, using same-origin calls only', async () => {
     const fetchMock = stubServer(new Response(JSON.stringify({ token: 'abc', backend: 'local' })));
     render(<App />);
-    typePassword('right');
+    await typePassword('right');
     await screen.findByRole('heading', { name: 'Overview' });
-    expect(fetchMock.mock.calls.map(c => c[0])).toEqual(['/api/login', '/api/state']);
+    expect(fetchMock.mock.calls.map(c => c[0])).toEqual(['/api/session', '/api/login', '/api/state']);
     expect(screen.getByText('photo.jpg')).toBeTruthy();
+    // The cookie travels with same-origin calls only; the remember choice is sent with the password.
+    expect(fetchMock.mock.calls.every(c => c[1]?.credentials === 'same-origin')).toBe(true);
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({ password: 'right', remember: true });
+  });
+
+  it('a reload with a valid session cookie skips the login screen', async () => {
+    const fetchMock = stubServer(new Response('null', { status: 500 }), new Response(JSON.stringify({ signed_in: true })));
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Overview' });
+    expect(screen.queryByLabelText('Password')).toBeNull();
+    expect(fetchMock.mock.calls.map(c => c[0])).toEqual(['/api/session', '/api/state']);
+  });
+
+  it('Sign out calls /api/logout and shows the login screen', async () => {
+    const fetchMock = stubServer(new Response('null', { status: 500 }), new Response(JSON.stringify({ signed_in: true })));
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Overview' });
+    fireEvent.click(screen.getAllByRole('button', { name: /Sign out/ })[0] as HTMLElement);
+    await screen.findByLabelText('Password');
+    const logout = fetchMock.mock.calls.find(c => c[0] === '/api/logout');
+    expect(logout?.[1]?.method).toBe('POST');
+    expect(logout?.[1]?.credentials).toBe('same-origin');
+  });
+
+  it('when the cookie could not be set, the token is kept in memory and sent as a Bearer header', async () => {
+    const fetchMock = stubServer(new Response(JSON.stringify({ token: 'abc', cookie: false })));
+    render(<App />);
+    await typePassword('right');
+    await screen.findByRole('heading', { name: 'Overview' });
+    const read = fetchMock.mock.calls.find(c => c[0] === '/api/state');
+    expect((read?.[1]?.headers as Record<string, string>).Authorization).toBe('Bearer abc');
+  });
+
+  it('with the cookie set, the token is not kept in page memory', async () => {
+    const fetchMock = stubServer(new Response(JSON.stringify({ token: 'abc', cookie: true })));
+    render(<App />);
+    await typePassword('right');
+    await screen.findByRole('heading', { name: 'Overview' });
+    const read = fetchMock.mock.calls.find(c => c[0] === '/api/state');
+    expect((read?.[1]?.headers as Record<string, string>).Authorization).toBeUndefined();
   });
 
   it('stays on the login page and shows the server message after a bad password', async () => {
     stubServer(new Response(JSON.stringify({ error: 'Wrong password.' }), { status: 401 }));
     render(<App />);
-    typePassword('nope');
+    await typePassword('nope');
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Wrong password.'));
     expect(screen.queryByRole('heading', { name: 'Overview' })).toBeNull();
   });
@@ -74,7 +126,7 @@ describe('App sign in', () => {
     stubServer(new Response(JSON.stringify({ token: 'abc' })));
     location.hash = '#create';
     render(<App />);
-    typePassword('right');
+    await typePassword('right');
     await screen.findByRole('heading', { name: 'Good ideas, ready to share.' });
     expect(screen.getByRole('button', { name: /Generate photo draft/ })).toBeTruthy();
 
@@ -87,7 +139,7 @@ describe('App sign in', () => {
   it('opens a draft from the Overview in the Create page', async () => {
     stubServer(new Response(JSON.stringify({ token: 'abc' })));
     render(<App />);
-    typePassword('right');
+    await typePassword('right');
     fireEvent.click(await screen.findByRole('button', { name: /photo\.jpg/ }));
     const caption = await screen.findByLabelText(/Post caption/);
     expect((caption as HTMLTextAreaElement).value).toBe('A caption');

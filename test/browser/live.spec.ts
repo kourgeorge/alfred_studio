@@ -52,7 +52,7 @@ test('live login, private drafts and credential status',async({page})=> {
   }
   await page.screenshot({path:'test-results/live-prompts.png',fullPage:true});
   expect(await page.evaluate(()=>[localStorage.length,sessionStorage.length])).toEqual([0,0]);
-  await page.locator('.sidebar').getByRole('button',{name:'Lock studio',exact:true}).click();
+  await page.locator('.sidebar').getByRole('button',{name:'Sign out',exact:true}).click();
   await expect(page.getByRole('heading',{name:'A space of your own.'})).toBeVisible();
   expect(errors).toEqual([]);
 });

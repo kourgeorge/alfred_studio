@@ -184,7 +184,8 @@ test('Password login, dispatch payload and saved credentials use the studio serv
   await expect(page.locator('#toast .progress-notice.working')).toContainText('Creating your draft');
   const sent=JSON.parse(requests.find(r=>r.url.endsWith('/commands')).body);
   expect(sent).toMatchObject({action:'generate',type:'image'});
-  expect(requests.filter(r=>!r.url.endsWith('/login')).every(r=>r.auth==='Bearer test-session')).toBeTruthy();
+  // The session check on page load comes before signing in, so it has no token.
+  expect(requests.filter(r=>!r.url.endsWith('/login')&&!r.url.endsWith('/session')).every(r=>r.auth==='Bearer test-session')).toBeTruthy();
   expect(requests.filter(r=>!r.url.endsWith('/login')).every(r=>!r.body?.includes('test-password'))).toBeTruthy();
   expect(await page.evaluate(()=>[localStorage.length,sessionStorage.length])).toEqual([0,0]);
 });

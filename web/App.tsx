@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { emptyState, type Draft, type State } from '../lib/state.ts';
 import { ActivityPage } from './pages/ActivityPage.tsx';
-import { connect, disconnect, dispatch, readState } from './api.ts';
+import { connect, disconnect, dispatch, readState, resume, signOut } from './api.ts';
 import { Create, publishOutcome, uploadedMedia } from './pages/Create.tsx';
 import { demoCommand, demoState } from './lib/demo.ts';
 import { SchedulePage } from './pages/SchedulePage.tsx';
@@ -52,6 +52,8 @@ function Dialog({ modal, onClose, children }: { modal: ModalContent; onClose: ()
 export function App(): ReactElement {
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   const [signedIn, setSignedIn] = useState(false);
+  // While the page asks whether the browser is still signed in, neither the login screen nor the studio shows.
+  const [checking, setChecking] = useState(true);
   const [demo, setDemo] = useState(false);
   const [state, setState] = useState<State>(() => emptyState());
   const [page, setPage] = useState<Page>(readRoute);
@@ -123,7 +125,8 @@ export function App(): ReactElement {
     uploadingRef.current?.controller.abort();
     for (const url of uploadedMedia.values()) URL.revokeObjectURL(url);
     uploadedMedia.clear();
-    disconnect();
+    // Signing out removes the session cookie too, so a reload shows the login screen again.
+    if (demoRef.current) disconnect(); else void signOut();
     settingsMemory.current = {};
     signedInRef.current = false; demoRef.current = false;
     setSignedIn(false); setDemo(false); setModal(null); setPending(null); setUploading(null);
@@ -202,8 +205,25 @@ export function App(): ReactElement {
     } catch (error) { setPending(null); fail(error, () => void command(payload, label, success, id)); return explainError(error).message as unknown as void; }
   }, [sync, toast, fail]);
 
-  async function login(password: string) {
-    await connect(password);
+  // On load: a browser that is still signed in (the session cookie) goes straight in.
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        if (!await resume() || !active) return;
+        const next = await readState();
+        if (!active || signedInRef.current) return;
+        setState(next);
+        signedInRef.current = true;
+        setSignedIn(true);
+      } catch { if (active && !signedInRef.current) disconnect(); }
+      finally { if (active) setChecking(false); }
+    })();
+    return () => { active = false; };
+  }, []);
+
+  async function login(password: string, remember = true) {
+    await connect(password, remember);
     try { setState(await readState()); }
     catch (error) { disconnect(); throw error; }
     signedInRef.current = true;
@@ -268,7 +288,7 @@ export function App(): ReactElement {
   const overlay = <ProgressOverlay pending={pending} uploading={uploading} demo={demo} done={toastState ? toastText : null} error={errorState} onDismiss={dismissError} />;
   return (
     <>
-      {signedIn ? (
+      {checking && !signedIn ? <div className="login-layout" aria-busy="true"></div> : signedIn ? (
         <StudioContext.Provider value={studio}>
           <Layout page={page} profile={studioProfile(state)} demo={demo} connectionFailed={errorState?.source === 'refresh'} onLanguage={changeLanguage} onLock={askLock}>
             {page === 'overview' && <Overview />}

@@ -6,7 +6,7 @@ import { Brand } from '../components/Shared.tsx';
 import { explainError } from '../lib/errors.ts';
 
 export function Login({ onSubmit, onLanguage, onDemo, message = '' }: {
-  onSubmit: (password: string) => Promise<void>;
+  onSubmit: (password: string, remember: boolean) => Promise<void>;
   onDemo?: () => void;
   onLanguage: (language: Language) => void;
   message?: string;
@@ -18,9 +18,11 @@ export function Login({ onSubmit, onLanguage, onDemo, message = '' }: {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const password = String(new FormData(event.currentTarget).get('password') ?? '');
+    const form = new FormData(event.currentTarget);
+    const password = String(form.get('password') ?? '');
+    const remember = form.get('remember') === 'on';
     setBusy(true); setError('');
-    try { await onSubmit(password); }
+    try { await onSubmit(password, remember); }
     catch (failure) { setError(explainError(failure).message); setBusy(false); }
   }
 
@@ -42,10 +44,12 @@ export function Login({ onSubmit, onLanguage, onDemo, message = '' }: {
         <form id="login-form" onSubmit={e => void submit(e)}>
           <label htmlFor="studio-password">{t('Password')}</label>
           <input id="studio-password" name="password" type="password" ref={input} placeholder={t('Your studio password')} required autoComplete="current-password" spellCheck={false} />
+          <label className="check-row" htmlFor="studio-remember" style={{ justifyContent: 'flex-start', gap: 8, marginTop: 12 }}>
+            <input id="studio-remember" name="remember" type="checkbox" defaultChecked style={{ width: 'auto', minHeight: 0 }} /> {t('Stay signed in for 30 days')}</label>
           <div id="login-error" className="form-error" role="alert">{error ? t(sourceMessage(error)) : ''}</div>
           <button className="btn primary login-submit" type="submit" disabled={busy}>{busy ? t('Opening your studio…') : t('Open studio')} <Icon name="arrow" /></button>
         </form>
-        <div className="login-note"><Icon name="lock" /><span>{t('One password. Your own private workspace.')}<br />{t('Close or refresh this tab to lock the studio.')}</span></div>
+        <div className="login-note"><Icon name="lock" /><span>{t('One password. Your own private workspace.')}<br />{t('Press Sign out to lock the studio on this device.')}</span></div>
         {onDemo && (
           <>
             <div className="login-divider"><span>{t('just looking around?')}</span></div>

@@ -82,7 +82,7 @@ export function Layout({ page, profile = { name: t('Your studio'), initials: ini
             <Icon name={ico} />{labels[id]}{id === 'create' && <span className="nav-shortcut" aria-hidden="true">+</span>}</a>))}</nav>
         <div className="sidebar-bottom">
           <a href="#settings" onClick={() => closeNav(false)} className={`nav-link ${page === 'settings' ? 'active' : ''}`}><Icon name="settings" />{t('Settings')}</a>
-          <button className="nav-link" data-action="logout" onClick={onLock}><Icon name="logout" />{demo ? t('Exit demo') : t('Lock studio')}</button>
+          <button className="nav-link" data-action="logout" onClick={onLock}><Icon name="logout" />{demo ? t('Exit demo') : t('Sign out')}</button>
           <div className={`connection-status ${!demo && connectionFailed ? 'failed' : ''}`} role="status"><i></i>{demo ? t('Demo workspace') : connectionFailed ? t('Studio not reachable. Retrying…') : t('Studio connected')}</div></div>
       </aside>
       <div className="workspace">
