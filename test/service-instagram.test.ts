@@ -131,7 +131,7 @@ describe('publishing to the chosen networks', () => {
     expect(ig.calls).toEqual([]);
     expect(item.instagram).toBeUndefined();
     expect(item.targets).toBeUndefined();
-    expect([item.status, item.facebook_id, item.facebook_url]).toEqual(['published', 'fb-1', 'https://www.facebook.com/page/posts/real-1']);
+    expect([item.status, item.facebook_id, item.facebook_url]).toEqual(['published', 'page_fb-1', 'https://www.facebook.com/page/posts/real-1']);
   });
 
   it('both targets: a photo goes to each network, Instagram by a temporary link', async () => {
@@ -139,7 +139,7 @@ describe('publishing to the chosen networks', () => {
     await publish(draft);
     const item = saved(draft);
     expect(item.status).toBe('published');
-    expect(item.facebook_id).toBe('fb-1');
+    expect(item.facebook_id).toBe('page_fb-1');
     expect(item.instagram).toEqual({ status: 'published', container_id: 'c-photo', id: 'ig-c-photo',
       url: 'https://www.instagram.com/p/ig-c-photo/', error: null, reason: null,
       confirmed_at: expect.any(String) });
@@ -190,7 +190,7 @@ describe('publishing to the chosen networks', () => {
     await publish(draft); // The command still works: Facebook has the post.
     const item = saved(draft);
     expect(item.status).toBe('published');
-    expect(item.facebook_id).toBe('fb-1');
+    expect(item.facebook_id).toBe('page_fb-1');
     expect(item.instagram.status).toBe('failed');
     expect(item.instagram.error).toContain('photo shape');
     expect(store.staged()).toEqual([]);
