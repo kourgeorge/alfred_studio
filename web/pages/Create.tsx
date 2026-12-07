@@ -5,7 +5,7 @@ import { fileDetails, uploadFile, uploadedMedia, type FileDetails, type UploadMa
 import { Icon } from '../components/icons.tsx';
 import { number, sourceMessage, t } from '../i18n/i18n.ts';
 import { postTypeLabel, postTypeList, resolvePostType, resolveSource, sourceList } from '../lib/postTypes.ts';
-import { Badge, EmptyState, FacebookLink, Heading, InstagramLink, InstagramResult, LiveStatus, MediaPreview, NetworkBadges, NetworkIcon, PostHistory, DiscardButton, ProcessingActions, ReadyCheck, RetryNetworkButtons, TypeIcon, networkNames } from '../components/Shared.tsx';
+import { Badge, DraftThumb, EmptyState, FacebookLink, Heading, InstagramLink, InstagramResult, LiveStatus, MediaPreview, NetworkBadges, NetworkIcon, PostHistory, DiscardButton, ProcessingActions, ReadyCheck, RetryNetworkButtons, TypeIcon, networkNames } from '../components/Shared.tsx';
 import { NetworkChoices } from '../components/NetworkChoices.tsx';
 import { studioProfile } from '../components/Layout.tsx';
 import { SourceSelect } from '../components/ScheduleForm.tsx';
@@ -126,6 +126,7 @@ export function Create(): ReactElement {
   const separate = Boolean(draft && draft.type !== 'news' && targets.length === 2 && igText !== null);
   const igFinal = igText ?? text;
   const canEdit = editable(draft);
+  const unsavedEdits = Boolean(edit && (edit.text !== undefined || edit.targets || edit.instagramText !== undefined));
   const overLimit = targets.includes('instagram') && !separate && text.length > INSTAGRAM_CAPTION_LIMIT;
 
   function draftCommand(action: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
@@ -221,12 +222,26 @@ export function Create(): ReactElement {
     openModal({ title: t('Ready for your audience?'), description, body: (
       <>
         <div className="publish-summary"><TypeIcon type={draft.type} /><strong>{draft.source.name}</strong></div>
+        <div className="publish-post"><DraftThumb draft={draft} />
+          {targets.map(n => (
+            <div className="publish-caption-box" data-network={n} key={n}>
+              <span className="publish-caption-label">{networkNames[n]}</span>
+              <p className="publish-caption" dir="auto">{(n === 'instagram' ? igFinal : text).split('\n').slice(0, 4).join('\n')}</p></div>))}
+          <button type="button" className="text-link" data-action="see-full-preview"
+            onClick={() => { closeModal(); document.getElementById('live-preview')?.scrollIntoView?.({ behavior: 'smooth' }); }}>{t('See full preview')}</button></div>
         <div className="network-badges publish-networks">{targets.map(n => <span className="network-badge" data-network={n} key={n}><NetworkIcon network={n} /> {networkNames[n]}</span>)}</div>
         {tooLong && <p className="form-error" role="alert">{t(TOO_LONG)}</p>}
         <div className="modal-actions"><button className="btn secondary" onClick={closeModal}>{t('Keep editing')}</button>
           <button className="btn primary" data-action="confirm-publish" disabled={tooLong}
             onClick={() => { closeModal(); void command(payload, t('Publishing your post…'), t(publishSuccess(targets))); }}><Icon name="send" /> {label}</button></div>
       </>) });
+  }
+  function askRevert() {
+    if (!draft) return;
+    if (!unsavedEdits) { clearEdit(draft.id); return; }
+    openModal({ title: t('Throw away your changes to this caption?'), description: t('Your typed changes will be lost and the saved version comes back.'), body: (
+      <div className="modal-actions"><button className="btn secondary" data-action="cancel-revert" onClick={closeModal}>{t('Cancel')}</button>
+        <button className="btn danger-solid" data-action="confirm-revert" onClick={() => { closeModal(); clearEdit(draft.id); }}>{t('Throw away changes')}</button></div>) });
   }
   function askDelete() {
     if (!draft) return;
@@ -328,7 +343,7 @@ export function Create(): ReactElement {
 
   const count = (value: string) => targets.includes('instagram') && !separate
     ? t('{count} / {limit} characters', { count: number(value.length), limit: number(INSTAGRAM_CAPTION_LIMIT) }) : t('{count} characters', { count: number(value.length) });
-  const unsaved = Boolean(edit && (edit.text !== undefined || edit.targets || edit.instagramText !== undefined));
+  const unsaved = unsavedEdits;
   const readonly = !canEdit || blocked;
 
   const captionPanel = (
@@ -399,7 +414,7 @@ export function Create(): ReactElement {
                 <button className="btn primary" data-action="publish" disabled={dis} onClick={askPublish}><Icon name="send" /> {t('Publish now')}</button>
                 <button className="btn secondary" data-action="schedule-draft" disabled={dis} onClick={askSchedule}><Icon name="calendar" /> {draft.status === 'scheduled' ? t('Change time') : t('Schedule post')}</button>
                 <button className="btn secondary" data-action="save-draft" disabled={dis} onClick={() => void command(draftCommand('save_draft'), t('Saving your draft…'), t('Draft saved'))}><Icon name="check" /> {t('Save draft')}</button>
-                <button className="text-link" data-action="revert-edits" disabled={dis} onClick={() => clearEdit(draft.id)}>{t('Revert edits')}</button>
+                <button className="text-link" data-action="revert-edits" disabled={dis} onClick={askRevert}>{t('Revert edits')}</button>
                 <button className="icon-btn danger" data-action="delete-draft" aria-label={t('Delete draft')} disabled={dis} onClick={askDelete}><Icon name="trash" /></button></div>
               {draft.status === 'scheduled' && <button className="text-link cancel-schedule" data-action="cancel-draft" disabled={dis} onClick={() => void command(draftCommand('cancel_draft'), t('Updating your draft…'), t('Post moved back to drafts'))}>{t('Move back to drafts')}</button>}
             </>)}
@@ -415,7 +430,7 @@ export function Create(): ReactElement {
       <Heading title={t('Good ideas, ready to share.')} description={t('Pick a format, make it yours, and see exactly what goes out.')} />
       <div className="composer-layout"><section className="composer-controls">{sourcePanel}{captionPanel}
       </section>
-      <section className="preview-column">
+      <section className="preview-column" id="live-preview">
         <div className="preview-heading"><span className="eyebrow">{t('LIVE PREVIEW')}</span><span>{shown.map(n => <span key={n}><NetworkIcon network={n} /> {networkNames[n]} </span>)}</span></div>
         {shown.includes('facebook') && (
           <article className="facebook-card"><div className="facebook-header"><div className="avatar">{profile.picture ? <img src={profile.picture} alt="" referrerPolicy="no-referrer" /> : profile.initials}</div><div><strong>{profile.name}</strong><span>{t('Post preview')} · <Icon name="globe" /></span></div><span className="facebook-more">···</span></div>

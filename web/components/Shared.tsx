@@ -319,6 +319,20 @@ export function DraftImage({ draft }: { draft: Draft }): ReactElement | null {
   return <img className="post-image" data-preview-id={draft.id} {...(url ? { src: url } : {})} alt={draft.source.name} />;
 }
 
+/** The first line of what a post says: its caption, or the owner's own description of an upload. */
+export function captionStart(draft: Draft): string {
+  const line = (value: unknown) => typeof value === 'string' ? value.split('\n').map(l => l.trim()).find(Boolean) ?? '' : '';
+  return line(draft.text) || line(draft.source.description);
+}
+
+/** A small picture of a draft, or its type icon when there is no picture. */
+export function DraftThumb({ draft }: { draft: Draft }): ReactElement {
+  const { demo } = useStudio();
+  return hasImage(draft, demo)
+    ? <span className="draft-thumb" aria-hidden="true"><DraftImage draft={draft} /></span>
+    : <TypeIcon type={draft.type} />;
+}
+
 /** Whether DraftImage has a picture to show (inline, or one the server can send). */
 const hasImage = (draft: Draft, demo: boolean): boolean =>
   draft.preview ? showsInline(draft.preview, demo) : Boolean(!demo && draft.has_preview);
