@@ -29,6 +29,9 @@ export interface InstagramResult {
   error?: string | null;
   reason?: string | null;
   media_token?: string | null;
+  processing_since?: IsoTime | null;
+  check_error?: string | null;
+  checked_at?: IsoTime | null;
   stats?: InstagramStats;
 }
 
@@ -71,6 +74,9 @@ export interface Draft {
   error?: string | null;
   error_detail?: string | null;
   uncertain_at?: IsoTime | null;
+  processing_since?: IsoTime | null;
+  processing_error?: string | null;
+  processing_checked_at?: IsoTime | null;
   published_at?: IsoTime | null;
   facebook_id?: string | null;
   facebook_url?: string | null;
@@ -221,7 +227,7 @@ export const ACTIONS = [
   'refresh', 'save_prompt', 'refresh_models', 'save_model', 'run_due', 'recover_missed',
   'save_source', 'delete_source', 'save_post_type', 'delete_post_type', 'check_connection',
   'test_openai', 'refresh_stats', 'save_studio', 'set_pause_all', 'regenerate_caption',
-  'check_facebook', 'mark_published', 'retry_facebook',
+  'check_facebook', 'mark_published', 'retry_facebook', 'check_processing', 'mark_live', 'mark_processing_failed',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -257,6 +263,8 @@ export interface Command extends CommandBase {
   description?: string;
   text?: string;
   draft_id?: string;
+  network?: Network;
+  url?: string | null;
   revision?: number;
   scheduled_at?: string;
   publish?: boolean;
@@ -327,6 +335,23 @@ export function validateCommand(input: unknown): Command {
       } catch { good = false; }
     }
     if (!good) fail('Paste the link of the post from facebook.com, or leave it empty.');
+  }
+  // Way out of a video stuck in "Processing" on one network.
+  if (['check_processing', 'mark_live', 'mark_processing_failed'].includes(action)) {
+    if (!isText(command.draft_id) || !command.draft_id || command.draft_id.length > 150) fail('Choose a draft.');
+    if (!NETWORKS.includes(command.network as Network)) fail('Choose Facebook or Instagram.');
+  }
+  if (action === 'mark_live' && command.url !== undefined && command.url !== null && command.url !== '') {
+    const hosts = command.network === 'instagram' ? /^(www\.)?instagram\.com$/ : /^(www\.|m\.)?(facebook\.com|fb\.com|fb\.watch)$/;
+    let good = isText(command.url) && command.url.length <= 500;
+    if (good) {
+      try {
+        const parsed = new URL((command.url as string).trim());
+        good = parsed.protocol === 'https:' && hosts.test(parsed.hostname);
+      } catch { good = false; }
+    }
+    if (!good) fail(command.network === 'instagram' ? 'Paste the link of the post from instagram.com, or leave it empty.'
+      : 'Paste the link of the post from facebook.com, or leave it empty.');
   }
   // Commands approved in the Telegram bot report back to that chat when they finish.
   if (command.notify_chat_id !== undefined && (!isText(command.notify_chat_id) || !/^-?\d{1,20}$/.test(command.notify_chat_id)))

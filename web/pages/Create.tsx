@@ -5,7 +5,7 @@ import { fileDetails, uploadFile, uploadedMedia, type FileDetails, type UploadMa
 import { Icon } from '../components/icons.tsx';
 import { number, sourceMessage, t } from '../i18n/i18n.ts';
 import { postTypeLabel, postTypeList, resolvePostType, resolveSource, sourceList } from '../lib/postTypes.ts';
-import { Badge, EmptyState, FacebookLink, Heading, InstagramLink, InstagramResult, MediaPreview, NetworkBadges, NetworkIcon, TypeIcon, networkNames } from '../components/Shared.tsx';
+import { Badge, EmptyState, FacebookLink, Heading, InstagramLink, InstagramResult, MediaPreview, NetworkBadges, NetworkIcon, ProcessingActions, TypeIcon, networkNames } from '../components/Shared.tsx';
 import { NetworkChoices } from '../components/NetworkChoices.tsx';
 import { studioProfile } from '../components/Layout.tsx';
 import { SourceSelect } from '../components/ScheduleForm.tsx';
@@ -386,6 +386,7 @@ export function Create(): ReactElement {
                   onClick={() => void command({ action: 'retry_facebook', draft_id: draft.id }, t('Saving…'), t('The post is ready to publish again'))}><Icon name="send" /> {t("It's not there: try again")}</button></div>
               <label htmlFor="facebook-link">{t('Link to the post on Facebook (optional)')}</label>
               <input id="facebook-link" type="url" dir="ltr" value={fbLink} disabled={dis} onChange={e => setFbLink(e.target.value)} placeholder="https://www.facebook.com/…" /></div>)}
+          <ProcessingActions draft={draft} disabled={dis} />
           {draft.status === 'scheduled' && <div className="inline-note"><Icon name="calendar" /> {t('Scheduled for {date}', { date: formatDate(draft.scheduled_at) })}</div>}
           {canEdit && (
             <>

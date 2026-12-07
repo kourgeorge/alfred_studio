@@ -9,7 +9,7 @@ import { emailSettings, sendEmail, gmailTransport, type TransportFactory } from 
 
 type Json = Record<string, any>;
 export type Lang = 'en' | 'he';
-export type AlertKind = 'post_failed' | 'post_unclear' | 'post_published' | 'run_missed' | 'run_failed' | 'key_broken' | 'key_fixed' | 'other';
+export type AlertKind = 'post_failed' | 'post_unclear' | 'post_published' | 'run_missed' | 'run_failed' | 'key_broken' | 'key_fixed' | 'stuck_processing' | 'other';
 export type Channel = 'telegram' | 'email';
 
 export interface AlertOptions {
@@ -27,10 +27,12 @@ export interface AlertResult { telegram: 'sent' | 'failed' | 'off'; email: 'sent
 const SUBJECTS: Record<Lang, Record<AlertKind, string>> = {
   en: { post_failed: 'Alfred Studio: a post failed', post_unclear: 'Alfred Studio: a post may have failed', run_missed: 'Alfred Studio: a scheduled run was missed',
     run_failed: 'Alfred Studio: a scheduled run failed', post_published: 'Alfred Studio: a post was published',
-    key_broken: 'Alfred Studio: a connection is broken', key_fixed: 'Alfred Studio: a connection works again', other: 'Alfred Studio: alert' },
+    key_broken: 'Alfred Studio: a connection is broken', key_fixed: 'Alfred Studio: a connection works again',
+    stuck_processing: 'Alfred Studio: a video is stuck processing', other: 'Alfred Studio: alert' },
   he: { post_failed: 'Alfred Studio: פוסט נכשל', post_unclear: 'Alfred Studio: ייתכן שפוסט נכשל', run_missed: 'Alfred Studio: הרצה מתוזמנת הוחמצה',
     run_failed: 'Alfred Studio: הרצה מתוזמנת נכשלה', post_published: 'Alfred Studio: פוסט פורסם',
-    key_broken: 'Alfred Studio: חיבור מקולקל', key_fixed: 'Alfred Studio: החיבור עובד שוב', other: 'Alfred Studio: התראה' },
+    key_broken: 'Alfred Studio: חיבור מקולקל', key_fixed: 'Alfred Studio: החיבור עובד שוב',
+    stuck_processing: 'Alfred Studio: סרטון תקוע בעיבוד', other: 'Alfred Studio: התראה' },
 };
 
 /** Saved keys win over the server's environment. A key file that cannot be read is ignored. */
@@ -94,6 +96,8 @@ export interface Pending { key: string; kind: AlertKind; text: Record<Lang, stri
 interface Queued extends Pending { sent: Channel[]; tries: number }
 
 const MAX_TRIES = 30;
+/** A video still processing this long is stuck. */
+export const STUCK_AFTER = 30 * 60 * 1000;
 
 const facebookPage = (env: Env): string => env.FB_PAGE_ID ? `https://www.facebook.com/${String(env.FB_PAGE_ID).trim()}` : '';
 const recent = (value: unknown, now: Date): boolean => {
@@ -130,6 +134,20 @@ function pendingAlerts(state: Json, now: Date, env: Env): Pending[] {
       continue;
     }
     const ig = draft.instagram as Json | undefined;
+    // A video still "processing" after 30 minutes: tell the owner once per network.
+    const stuck = (where: 'Facebook' | 'Instagram', since: unknown, error: unknown): void => {
+      const start = Date.parse(String(since ?? ''));
+      if (!Number.isFinite(start) || now.getTime() - start < STUCK_AFTER) return;
+      const minutes = Math.floor((now.getTime() - start) / 60000);
+      const last = oneLine(error);
+      const he = where === 'Facebook' ? 'פייסבוק' : 'אינסטגרם';
+      found.push({ key: `stuck:${where}:${draft.id}:${String(since)}`, kind: 'stuck_processing', links: [studio, facebookPage(env)],
+        text: { en: `A video on ${where} has been processing for ${minutes} minutes and is not finished (${draft.id}).\n${last ? `Last error: ${last}\n` : ''}${post('en')}\nWhat to do: open the post in the studio and use Check now, It's live, or Mark as failed. The studio keeps checking.`,
+          he: `סרטון ב${he} בעיבוד כבר ${minutes} דקות ועדיין לא הסתיים (${draft.id}).\n${last ? `שגיאה אחרונה: ${last}\n` : ''}${post('he')}\nמה לעשות: פתחו את הפוסט בסטודיו ובחרו בדיקה עכשיו, זה פורסם או סימון ככשל. הסטודיו ממשיך לבדוק.` } });
+    };
+    if (draft.status === 'processing' && draft.facebook_id && (draft.targets ?? ['facebook']).includes('facebook'))
+      stuck('Facebook', draft.processing_since ?? draft.published_at, draft.processing_error);
+    if (ig?.status === 'processing') stuck('Instagram', ig.processing_since ?? draft.published_at, ig.check_error);
     if (['published', 'processing'].includes(draft.status) && ig && ['failed', 'uncertain'].includes(ig.status)) {
       const error = oneLine(ig.error) || 'unknown error';
       found.push(problem(ig.status, error, `ig:${draft.id}:${draft.attempt_id ?? ''}:${error}`, 'Instagram'));

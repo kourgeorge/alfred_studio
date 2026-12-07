@@ -332,7 +332,7 @@ export class Studio {
     await this.store.change((state: Json) => {
       const item = findDraft(state, draft.id);
       Object.assign(item, { status: item.type === 'video' ? 'processing' : 'published', published_at: nowIso(this.clock()),
-        facebook_id: String(result.id), facebook_url: url });
+        facebook_id: String(result.id), facebook_url: url, ...(item.type === 'video' ? { processing_since: nowIso(this.clock()) } : {}) });
       markPosted(state, item);
     });
   }
@@ -351,7 +351,8 @@ export class Studio {
       const item = findDraft(state, draft.id);
       if (item.status !== 'uncertain') throw new UserError('This post is not waiting for a Facebook check.');
       Object.assign(item, { status: item.type === 'video' ? 'processing' : 'published', published_at: nowIso(this.clock()),
-        facebook_id: found.id, facebook_url: found.url, error: null, error_detail: null });
+        facebook_id: found.id, facebook_url: found.url, error: null, error_detail: null,
+        ...(item.type === 'video' ? { processing_since: nowIso(this.clock()) } : {}) });
       markPosted(state, item);
     });
     const { state } = await this.store.read();
@@ -428,6 +429,7 @@ export class Studio {
     const record: Json = {};
     for (const key of ['status', 'container_id', 'id', 'url', 'error', 'reason']) record[key] = result[key] ?? null;
     if (result.media_token) record.media_token = result.media_token;
+    if (record.status === 'processing') record.processing_since = nowIso(this.clock());
     await this.store.change((state: Json) => {
       const item = findDraft(state, draft.id);
       item.instagram = record;
@@ -442,18 +444,29 @@ export class Studio {
     if (alone && failure !== null) throw failure;
   }
 
+  private async saveInstagramCheck(draftId: unknown, error: string | null): Promise<void> {
+    await this.store.change((current: Json) => {
+      const item = findDraft(current, draftId);
+      if (item.instagram?.status !== 'processing') return;
+      item.instagram.check_error = error;
+      item.instagram.checked_at = nowIso(this.clock());
+    });
+  }
+
   /** Publish Reels Instagram has finished processing. Checked on every run. */
-  async refreshInstagram(): Promise<void> {
+  async refreshInstagram(only?: string): Promise<void> {
     const { state } = await this.store.read();
-    for (const draft of (state.drafts as Json[]).filter(d => d.instagram?.status === 'processing')) {
+    for (const draft of (state.drafts as Json[]).filter(d => d.instagram?.status === 'processing' && (only === undefined || d.id === only))) {
       const record = draft.instagram;
       const media = await this.getMedia();
       let status: string;
       try {
         status = await media.instagramStatus(record.container_id);
-      } catch {
-        continue; // A later run checks again.
+      } catch (error) {
+        await this.saveInstagramCheck(draft.id, safeError(error)); // Saved so the owner can see it; a later run checks again.
+        continue;
       }
+      await this.saveInstagramCheck(draft.id, null);
       if (status === 'IN_PROGRESS') continue;
       let update: Json;
       if (status === 'FINISHED') {
@@ -524,24 +537,126 @@ export class Studio {
     const { state } = await this.store.read();
     for (const draft of (state.drafts as Json[]).filter(d => d.status === 'processing' && d.facebook_id)) {
       try {
-        const result = await (await this.getMedia()).videoStatus(draft.facebook_id);
-        const status = result.status ?? {};
-        const published = status.publishing_phase?.publish_status === 'published';
-        const failed = status.video_status === 'error';
-        await this.store.change((current: Json) => {
-          const item = findDraft(current, draft.id);
-          if (published) item.status = 'published';
-          else if (failed) Object.assign(item, { status: 'uncertain',
-            error: 'Facebook reported a video processing error. Inspect the Facebook video before retrying.' });
-          if (result.permalink_url) {
-            const link: string = result.permalink_url;
-            item.facebook_url = link.startsWith('https://www.facebook.com/') ? link : `https://www.facebook.com/${link.replace(/^\/+/, '')}`;
-          }
-        });
+        await this.checkVideo(draft);
       } catch {
-        // The upload receipt is already saved. A later check asks again.
+        // checkVideo saved the error on the draft. A later check asks again.
       }
     }
+  }
+
+  /** Ask Facebook about one processing video and save the answer. A failed question is saved on the draft, then thrown. */
+  private async checkVideo(draft: Json): Promise<{ state: 'published' | 'error' | 'processing' }> {
+    let result: Json;
+    try {
+      result = await (await this.getMedia()).videoStatus(draft.facebook_id);
+    } catch (error) {
+      const text = safeError(error);
+      await this.store.change((current: Json) => {
+        const item = findDraft(current, draft.id);
+        Object.assign(item, { processing_error: text, processing_checked_at: nowIso(this.clock()) });
+      });
+      throw error;
+    }
+    const status = result.status ?? {};
+    const published = status.publishing_phase?.publish_status === 'published';
+    const failed = status.video_status === 'error';
+    await this.store.change((current: Json) => {
+      const item = findDraft(current, draft.id);
+      if (item.status !== 'processing') return;
+      Object.assign(item, { processing_error: null, processing_checked_at: nowIso(this.clock()) });
+      if (published) item.status = 'published';
+      else if (failed) Object.assign(item, { status: 'uncertain',
+        error: 'Facebook reported a video processing error. Inspect the Facebook video before retrying.' });
+      if (result.permalink_url) {
+        const link: string = result.permalink_url;
+        item.facebook_url = link.startsWith('https://www.facebook.com/') ? link : `https://www.facebook.com/${link.replace(/^\/+/, '')}`;
+      }
+    });
+    return { state: published ? 'published' : failed ? 'error' : 'processing' };
+  }
+
+  /** The draft and network a stuck-video command is about; throws a clear message when it is not processing. */
+  private async processingDraft(command: Json): Promise<{ draft: Json; network: 'facebook' | 'instagram' }> {
+    const { state } = await this.store.read();
+    const draft = findDraft(state, command.draft_id);
+    const network = command.network === 'instagram' ? 'instagram' : 'facebook';
+    const ok = network === 'instagram'
+      ? draft.instagram?.status === 'processing'
+      : draft.status === 'processing' && Boolean(draft.facebook_id) && draftTargets(draft).includes('facebook');
+    if (!ok) throw new UserError(`This video is no longer processing on ${network === 'instagram' ? 'Instagram' : 'Facebook'}.`);
+    return { draft, network };
+  }
+
+  private async checkProcessing(command: Json): Promise<unknown> {
+    const { draft, network } = await this.processingDraft(command);
+    if (network === 'facebook') {
+      await this.step('Asking Facebook about the video…');
+      try {
+        return await this.checkVideo(draft);
+      } catch (error) {
+        throw new UserError(`Facebook did not answer: ${safeError(error)}`);
+      }
+    }
+    await this.step('Asking Instagram about the video…');
+    await this.refreshInstagram(String(draft.id));
+    const { state } = await this.store.read();
+    const ig = findDraft(state, draft.id).instagram ?? {};
+    if (ig.status === 'processing' && ig.check_error) throw new UserError(`Instagram did not answer: ${ig.check_error}`);
+    return { state: ig.status };
+  }
+
+  private async markProcessingLive(command: Json): Promise<unknown> {
+    const { draft, network } = await this.processingDraft(command);
+    let url: string | null = null;
+    if (typeof command.url === 'string' && command.url.trim()) {
+      const hosts = network === 'instagram' ? /^(www\.)?instagram\.com$/ : /^(www\.|m\.)?(facebook\.com|fb\.com|fb\.watch)$/;
+      try {
+        const parsed = new URL(command.url.trim());
+        if (parsed.protocol !== 'https:' || !hosts.test(parsed.hostname)) throw new Error('host');
+        url = parsed.href;
+      } catch {
+        throw new UserError(network === 'instagram' ? 'Paste the link of the post from instagram.com, or leave it empty.'
+          : 'Paste the link of the post from facebook.com, or leave it empty.');
+      }
+    }
+    let token: string | null = null;
+    await this.store.change((state: Json) => {
+      const item = findDraft(state, draft.id);
+      if (network === 'facebook') {
+        if (item.status !== 'processing') throw new UserError('This video is no longer processing on Facebook.');
+        Object.assign(item, { status: 'published', processing_error: null, ...(url ? { facebook_url: url } : {}) });
+      } else {
+        if (item.instagram?.status !== 'processing') throw new UserError('This video is no longer processing on Instagram.');
+        token = item.instagram.media_token ?? null;
+        Object.assign(item.instagram, { status: 'published', error: null, check_error: null, ...(url ? { url } : {}) });
+        delete item.instagram.media_token;
+        if (!draftTargets(item).includes('facebook')) item.status = 'published';
+      }
+    });
+    if (token) await (await this.getMedia()).removeMedia(token);
+    return null;
+  }
+
+  private async markProcessingFailed(command: Json): Promise<unknown> {
+    const { draft, network } = await this.processingDraft(command);
+    let token: string | null = null;
+    await this.store.change((state: Json) => {
+      const item = findDraft(state, draft.id);
+      if (network === 'facebook') {
+        if (item.status !== 'processing') throw new UserError('This video is no longer processing on Facebook.');
+        Object.assign(item, { status: 'failed', processing_error: null, error: 'You marked this video as failed: Facebook never finished processing it.' });
+      } else {
+        if (item.instagram?.status !== 'processing') throw new UserError('This video is no longer processing on Instagram.');
+        token = item.instagram.media_token ?? null;
+        // Never published later: only a 'processing' record is ever finished.
+        Object.assign(item.instagram, { status: 'failed', check_error: null,
+          error: 'You marked this video as failed: Instagram never finished processing it. If the Reel appears on Instagram later, remove it by hand.' });
+        delete item.instagram.media_token;
+        if (!draftTargets(item).includes('facebook')) Object.assign(item, { status: 'failed', error: item.instagram.error });
+      }
+    });
+    if (token) await (await this.getMedia()).removeMedia(token);
+    return null;
   }
 
   async execute(command: Json): Promise<unknown> {
@@ -611,6 +726,9 @@ export class Studio {
     if (action === 'check_facebook') return this.checkFacebook(command);
     if (action === 'mark_published') return this.markFacebookPublished(command);
     if (action === 'retry_facebook') return this.retryFacebook(command);
+    if (action === 'check_processing') return this.checkProcessing(command);
+    if (action === 'mark_live') return this.markProcessingLive(command);
+    if (action === 'mark_processing_failed') return this.markProcessingFailed(command);
     if (action === 'save_draft' || action === 'schedule_draft' || action === 'cancel_draft') {
       const date = action === 'schedule_draft' ? parseFuture(command.scheduled_at, this.clock()) : null;
       return this.store.change((state: Json) => {

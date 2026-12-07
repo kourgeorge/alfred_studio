@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactElement, type ReactNode } from 'react';
 import type { Draft, Network } from '../../lib/state.ts';
 import { loadPreview } from '../api.ts';
 import { Icon } from './icons.tsx';
-import { locale, sourceMessage, t } from '../i18n/i18n.ts';
+import { locale, number, sourceMessage, t } from '../i18n/i18n.ts';
 import { useStudio } from '../lib/studio.ts';
 import { uploadedMedia } from '../lib/uploads.ts';
 import { formatDate, instagramProblem, newsUrl, postTargets, sourceUrl } from '../lib/utils.ts';
@@ -51,6 +51,60 @@ export function statusLabel(status: string, draft: Draft | null = null): string 
 export const Badge = ({ status, draft = null }: { status: string; draft?: Draft | null }): ReactElement => (
   <span className={`badge ${status}`}><i></i>{statusLabel(status, draft)}</span>
 );
+
+/** A video must be processing this long before the buttons and the alert appear. */
+export const STUCK_MINUTES = 30;
+
+/** Networks where this draft is still "Processing", with the minutes so far, the last check error, and whether it is stuck. */
+export function processingNetworks(draft: Draft, now: number = Date.now()): { network: Network; minutes: number; error: string; stuck: boolean }[] {
+  const rows: { network: Network; minutes: number; error: string; stuck: boolean }[] = [];
+  const minutes = (since: string | null | undefined): number => {
+    const start = Date.parse(String(since ?? ''));
+    return Number.isFinite(start) ? Math.max(0, Math.floor((now - start) / 60000)) : 0;
+  };
+  if (draft.status === 'processing' && draft.facebook_id && postTargets(draft).includes('facebook')) {
+    const m = minutes(draft.processing_since ?? draft.published_at);
+    rows.push({ network: 'facebook', minutes: m, error: draft.processing_error ?? '', stuck: m >= STUCK_MINUTES });
+  }
+  if (draft.instagram?.status === 'processing') {
+    const m = minutes(draft.instagram.processing_since ?? draft.published_at);
+    rows.push({ network: 'instagram', minutes: m, error: draft.instagram.check_error ?? '', stuck: m >= STUCK_MINUTES });
+  }
+  return rows;
+}
+
+/** How long a video has been processing and, once it is stuck, the last error and the ways out. */
+export function ProcessingActions({ draft, disabled }: { draft: Draft; disabled: boolean }): ReactElement | null {
+  const { command } = useStudio();
+  const [link, setLink] = useState('');
+  const rows = processingNetworks(draft);
+  if (!rows.length) return null;
+  const send = (action: string, network: Network, busy: string, done: string): void => {
+    void command({ action, draft_id: draft.id, network, ...(action === 'mark_live' && link.trim() ? { url: link.trim() } : {}) }, busy, done);
+  };
+  return (
+    <div className="processing-actions">{rows.map(row => (
+      <div key={row.network} className="uncertain-actions" data-network={row.network}>
+        <p className="field-hint"><Icon name="clock" /> {networkNames[row.network]} · {t('Processing for {minutes} min', { minutes: number(row.minutes) })}</p>
+        {row.stuck && (
+          <>
+            {row.error && <p className="form-error" data-role="processing-error">{t('Last check error: {error}', { error: t(sourceMessage(row.error)) })}</p>}
+            <p className="field-hint">{t('This video is taking too long. Check first, then tell the studio what you see on the network.')}</p>
+            <div className="action-bar">
+              <button className="btn primary" data-action="check-processing" data-network={row.network} disabled={disabled}
+                onClick={() => send('check_processing', row.network, t('Checking the video…'), t('The check finished'))}><Icon name="refresh" /> {t('Check now')}</button>
+              <button className="btn secondary" data-action="mark-live" data-network={row.network} disabled={disabled}
+                onClick={() => send('mark_live', row.network, t('Saving…'), t('Marked as published'))}><Icon name="check" /> {t("It's live")}</button>
+              <button className="btn secondary" data-action="mark-processing-failed" data-network={row.network} disabled={disabled}
+                onClick={() => send('mark_processing_failed', row.network, t('Saving…'), t('Marked as failed'))}><Icon name="close" /> {t('Mark as failed')}</button></div>
+            {row.network === 'instagram' && <p className="field-hint">{t('Instagram may still finish this Reel. If you mark it as failed, the studio will never publish it; if it shows up on Instagram later, remove it by hand.')}</p>}
+            <label htmlFor={`live-link-${row.network}`}>{t('Link to the live post (optional)')}</label>
+            <input id={`live-link-${row.network}`} type="url" dir="ltr" value={link} disabled={disabled} onChange={e => setLink(e.target.value)}
+              placeholder={row.network === 'instagram' ? 'https://www.instagram.com/…' : 'https://www.facebook.com/…'} /></>)}
+      </div>))}
+    </div>
+  );
+}
 
 /** One small status chip per network, once a post that involves Instagram has been sent. */
 export function NetworkBadges({ draft }: { draft: Draft }): ReactElement | null {
