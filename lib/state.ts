@@ -221,6 +221,7 @@ export const ACTIONS = [
   'refresh', 'save_prompt', 'refresh_models', 'save_model', 'run_due', 'recover_missed',
   'save_source', 'delete_source', 'save_post_type', 'delete_post_type', 'check_connection',
   'test_openai', 'refresh_stats', 'save_studio', 'set_pause_all', 'regenerate_caption',
+  'check_facebook', 'mark_published', 'retry_facebook',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -313,6 +314,20 @@ export function validateCommand(input: unknown): Command {
     || !isText(command.draft_id) || command.draft_id.length > 150
     || !isInt(command.revision) || !isText(command.text) || command.text.length > 12000))
     fail('Choose an uploaded photo or video for this draft.');
+  // Way out of "Not confirmed" Facebook posts.
+  if (['check_facebook', 'mark_published', 'retry_facebook'].includes(action)
+    && (!isText(command.draft_id) || !command.draft_id || command.draft_id.length > 150))
+    fail('Choose a draft.');
+  if (action === 'mark_published' && command.url !== undefined && command.url !== null && command.url !== '') {
+    let good = isText(command.url) && command.url.length <= 500;
+    if (good) {
+      try {
+        const parsed = new URL((command.url as string).trim());
+        good = parsed.protocol === 'https:' && /^(www\.|m\.)?(facebook\.com|fb\.com|fb\.watch)$/.test(parsed.hostname);
+      } catch { good = false; }
+    }
+    if (!good) fail('Paste the link of the post from facebook.com, or leave it empty.');
+  }
   // Commands approved in the Telegram bot report back to that chat when they finish.
   if (command.notify_chat_id !== undefined && (!isText(command.notify_chat_id) || !/^-?\d{1,20}$/.test(command.notify_chat_id)))
     fail('Invalid studio command.');

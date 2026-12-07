@@ -145,4 +145,16 @@ describe('validateCommand', () => {
       if (value) expect(outcome(validateCommand, { id: 'seed-2', action: 'save_post_type', post_type: input }),
         JSON.stringify(input)).toBe('ok');
   });
+
+  it('accepts the Facebook check, mark and retry commands and refuses a bad link', () => {
+    const base = { id: 'fb-1', draft_id: 'd1' };
+    expect(outcome(validateCommand, { ...base, action: 'check_facebook' })).toBe('ok');
+    expect(outcome(validateCommand, { ...base, action: 'retry_facebook' })).toBe('ok');
+    expect(outcome(validateCommand, { ...base, action: 'mark_published' })).toBe('ok');
+    expect(outcome(validateCommand, { ...base, action: 'mark_published', url: 'https://www.facebook.com/p/1' })).toBe('ok');
+    expect(outcome(validateCommand, { ...base, action: 'mark_published', url: 'https://evil.example/x' }))
+      .toBe('Paste the link of the post from facebook.com, or leave it empty.');
+    expect(outcome(validateCommand, { id: 'fb-2', action: 'check_facebook' })).toBe('Choose a draft.');
+    expect(outcome(validateCommand, { ...base, draft_id: 'x'.repeat(151), action: 'retry_facebook' })).toBe('Choose a draft.');
+  });
 });

@@ -12,6 +12,23 @@ import { PASSWORD, makeApp } from './app-helpers.ts';
 
 type Json = Record<string, any>;
 
+describe('Facebook commands through the server', () => {
+  it('accepts check, mark and retry, and refuses a bad link with a clear message', async () => {
+    const dispatched: Json[] = [];
+    const { call, login } = await makeApp({ options: { dispatch: async (command: Json) => { dispatched.push(command); } } });
+    const token = await login();
+    const post = (value: Json) => call('/api/commands', { method: 'POST', token, value });
+    for (const value of [
+      { action: 'check_facebook' }, { action: 'retry_facebook' }, { action: 'mark_published' },
+      { action: 'mark_published', url: 'https://www.facebook.com/page/posts/9' },
+    ]) expect((await post({ id: 'fb-1', draft_id: 'd1', ...value })).statusCode).toBe(204);
+    expect(dispatched).toHaveLength(4);
+    const bad = await post({ id: 'fb-2', draft_id: 'd1', action: 'mark_published', url: 'https://evil.example/x' });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.body).toContain('facebook.com');
+  });
+});
+
 describe('commands and the runner', () => {
   it('a command is answered at once and then runs in the same process', async () => {
     const ran: Json[] = [];
