@@ -173,7 +173,7 @@ export interface State {
   model_catalog?: { ids: string[]; refreshed_at?: IsoTime; [more: string]: unknown };
   openai_test?: { ok: boolean; reason?: string; status?: number; models?: unknown; checked_at: IsoTime };
   connection_check?: { checked_at: IsoTime; ok: boolean; checks: ConnectionCheckItem[] };
-  connection_settings?: { values: Record<string, string>; updated_at?: IsoTime; run_number?: number };
+  connection_settings?: { values: Record<string, string>; updated_at?: IsoTime };
   /** Studio-wide pause (holidays). Each schedule keeps its own enabled flag. */
   publishing_paused?: boolean;
   scheduler?: { last_started_at?: IsoTime | null; last_finished_at?: IsoTime | null };

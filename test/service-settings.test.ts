@@ -15,12 +15,12 @@ describe('captureSettings', () => {
   it('the snapshot has only non-secret settings', () => {
     const env: Record<string, string> = Object.fromEntries(VISIBLE_SETTINGS.map(name => [name, `value-${name}`]));
     Object.assign(env, { OPENAI_API_KEY: 'private-openai-key', FB_PAGE_ACCESS_TOKEN: 'private-facebook-token',
-      GOOGLE_SERVICE_ACCOUNT_JSON: '{"private_key":"private-google-key"}', GITHUB_TOKEN: 'private-github-token', GITHUB_RUN_NUMBER: '12' });
+      GOOGLE_SERVICE_ACCOUNT_JSON: '{"private_key":"private-google-key"}' });
     const state: Json = { prompts: { image: 'Keep my prompt' } };
     captureSettings(state, env);
     expect(state.connection_settings.values).toEqual(Object.fromEntries(VISIBLE_SETTINGS.map(name => [name, env[name]])));
     expect(state.prompts.image).toBe('Keep my prompt');
-    for (const name of ['OPENAI_API_KEY', 'FB_PAGE_ACCESS_TOKEN', 'GOOGLE_SERVICE_ACCOUNT_JSON', 'GITHUB_TOKEN']) {
+    for (const name of ['OPENAI_API_KEY', 'FB_PAGE_ACCESS_TOKEN', 'GOOGLE_SERVICE_ACCOUNT_JSON']) {
       expect(JSON.stringify(state)).not.toContain(name);
       expect(JSON.stringify(state)).not.toContain(env[name]!);
     }
@@ -28,31 +28,29 @@ describe('captureSettings', () => {
 
   it('moves the old per-format model across once and never overwrites a saved shared model', () => {
     const state: Json = {};
-    captureSettings(state, { GITHUB_RUN_NUMBER: '1', OPENAI_MODEL_VIDEO: 'gpt-4.1' });
+    captureSettings(state, { OPENAI_MODEL_VIDEO: 'gpt-4.1' });
     expect(state.ai_settings).toEqual({ model: 'gpt-4.1', revision: 0 });
-    captureSettings(state, { GITHUB_RUN_NUMBER: '2', OPENAI_MODEL: 'other' });
+    captureSettings(state, { OPENAI_MODEL: 'other' });
     expect(state.ai_settings.model).toBe('gpt-4.1');
     const none: Json = {};
-    captureSettings(none, { GITHUB_RUN_NUMBER: '1' });
+    captureSettings(none, {});
     expect(none.ai_settings).toBeUndefined();
   });
 
   it('the Instagram account ID is visible and optional', () => {
     expect(VISIBLE_SETTINGS).toContain('IG_USER_ID');
     const state: Json = {};
-    captureSettings(state, { GITHUB_RUN_NUMBER: '1', FB_PAGE_ID: '123', IG_USER_ID: ' 1784 ' });
+    captureSettings(state, { FB_PAGE_ID: '123', IG_USER_ID: ' 1784 ' });
     expect(state.connection_settings.values.IG_USER_ID).toBe('1784');
     const base = { OPENAI_API_KEY: 'key', FB_PAGE_ID: 'page', FB_PAGE_ACCESS_TOKEN: 'token' };
     expect(loadConfig(base)).toMatchObject({ fbPageId: 'page', igUserId: '' });
     expect(loadConfig({ ...base, IG_USER_ID: '1784' }).igUserId).toBe('1784');
   });
 
-  it('an old job cannot replace newer values, and blank fields are current', () => {
+  it('blank fields are current', () => {
     const state: Json = {};
-    captureSettings(state, { GITHUB_RUN_NUMBER: '12', FB_PAGE_ID: '123', DRIVE_FOLDER_ID: 'photo-folder' });
-    captureSettings(state, { GITHUB_RUN_NUMBER: '11', FB_PAGE_ID: '456' });
-    expect(state.connection_settings.values.FB_PAGE_ID).toBe('123');
-    captureSettings(state, { GITHUB_RUN_NUMBER: '13', FB_PAGE_ID: '789' });
+    captureSettings(state, { FB_PAGE_ID: '123', DRIVE_FOLDER_ID: 'photo-folder' });
+    captureSettings(state, { FB_PAGE_ID: '789' });
     expect(state.connection_settings.values.DRIVE_FOLDER_ID).toBe('');
     expect(state.connection_settings.values.OPENAI_MODEL_VIDEO).toBe('gpt-4.1-mini');
   });

@@ -198,9 +198,5 @@ export function captureSettings(state: Record<string, any>, env: Env): void {
     const old = ['OPENAI_MODEL', 'OPENAI_MODEL_VIDEO', 'OPENAI_MODEL_QUESTION'].map(name => pyStrip(env[name] ?? '')).find(Boolean);
     if (old && /^[a-zA-Z0-9._-]{1,150}$/.test(old)) state.ai_settings = { model: old, revision: state.ai_settings?.revision ?? 0 };
   }
-  const runNumber = Number.parseInt(env.GITHUB_RUN_NUMBER || '0', 10) || 0;
-  const previous = state.connection_settings ?? {};
-  // Without a run number (the local server) there is nothing to compare: always update.
-  if (runNumber > 0 && runNumber < (previous.run_number ?? 0)) return; // A delayed older job must not win.
-  state.connection_settings = { values, updated_at: nowIso(), run_number: runNumber };
+  state.connection_settings = { values, updated_at: nowIso() };
 }

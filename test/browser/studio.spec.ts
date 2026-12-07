@@ -239,7 +239,7 @@ for (const width of [1440,390]) test(`Waiting and running feedback stays visible
   if(width<650)await page.getByRole('button',{name:'Toggle navigation'}).click();
   await page.getByRole('link',{name:'Overview',exact:true}).click();
   await page.locator('[data-action="open-draft"][data-id="demo-photo"]').click();
-  const caption='Keep my reviewed caption while GitHub is busy. שלום';
+  const caption='Keep my reviewed caption while the server is busy. שלום';
   await page.locator('#caption').fill(caption);
   await page.getByRole('button',{name:'Save draft',exact:true}).click();
   await expect(page.locator('.pending-stage')).toHaveText('Sending request');

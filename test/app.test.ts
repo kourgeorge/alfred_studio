@@ -212,7 +212,7 @@ describe('saved keys', () => {
     const file = path.join(env.STUDIO_SECRETS_DIR!, 'settings.json');
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ TAVILY_API_KEY: 'tvly-123' });
     expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-    for (const name of ['GITHUB_TOKEN', 'INITIAL_HISTORY', '%2e%2e'])
+    for (const name of ['SOME_OTHER_TOKEN', 'INITIAL_HISTORY', '%2e%2e'])
       expect((await call(`/api/secrets/${name}`, { method: 'PUT', token, value: { value: 'x' } })).statusCode, name).toBe(404);
     for (const value of [{}, { value: '  ' }, { value: 5 }])
       expect((await call('/api/secrets/OPENAI_API_KEY', { method: 'PUT', token, value })).statusCode, JSON.stringify(value)).toBe(400);
