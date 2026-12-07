@@ -49,7 +49,8 @@ beforeEach(async () => {
     fetch: (async (url: string) => {
       fbUrls.push(String(url));
       if (!graphUp) return new Response('{}', { status: 500 });
-      return new Response(JSON.stringify({ id: '1_2', permalink_url: FB_LINK, is_published: true, created_time: '2030-01-07T09:00:02+0000' }), { status: 200 });
+      if (!String(url).includes('/page_1_2?')) return new Response('{"error":{"code":100}}', { status: 400 });
+      return new Response(JSON.stringify({ id: 'page_1_2', permalink_url: FB_LINK, is_published: true, created_time: '2030-01-07T09:00:02+0000' }), { status: 200 });
     }) as any,
   };
   const media = new MediaService({ fbGraphVersion: 'v23.0', fbPageAccessToken: 't', fbPageId: 'page', igUserId: 'ig' } as any, store, deps);
@@ -65,7 +66,7 @@ describe('post read-back', () => {
   it('saves the real permalink from Facebook, not one built from the id, and the real time', async () => {
     await publish();
     const item = draft();
-    expect(fbUrls[0]).toContain('/1_2?fields=id,permalink_url,is_published,created_time');
+    expect(fbUrls[0]).toContain('/page_1_2?fields=id,permalink_url,is_published,created_time');
     expect(item.facebook_url).toBe(FB_LINK);
     expect(item.facebook_confirmed_at).toBeTruthy();
     expect(item.facebook_link_pending).toBe(false);

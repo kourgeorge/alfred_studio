@@ -329,8 +329,9 @@ export class Studio {
     }
     // Include the receipt in the log even if the state API later fails.
     this.log(`Facebook receipt for draft ${draft.id}: ${JSON.stringify(result)}`);
-    const id = String(result.id);
     const isVideo = draft.type === 'video';
+    // Photos answer with a photo id and the page post id; the post id is what can be read back.
+    const id = String(isVideo ? result.id : result.post_id || result.id);
     // Save the id first, then read the post back: only then is it confirmed and its real link known.
     await this.store.change((state: Json) => {
       const item = findDraft(state, draft.id);
