@@ -232,6 +232,7 @@ export const ACTIONS = [
   'save_source', 'delete_source', 'save_post_type', 'delete_post_type', 'check_connection',
   'test_openai', 'refresh_stats', 'save_studio', 'set_pause_all', 'regenerate_caption',
   'check_facebook', 'mark_published', 'retry_facebook', 'check_processing', 'mark_live', 'mark_processing_failed',
+  'retry_network',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -357,6 +358,12 @@ export function validateCommand(input: unknown): Command {
     if (!good) fail(command.network === 'instagram' ? 'Paste the link of the post from instagram.com, or leave it empty.'
       : 'Paste the link of the post from facebook.com, or leave it empty.');
   }
+  // Try again on one network only (the other one is never touched).
+  if (action === 'retry_network') {
+    if (!isText(command.draft_id) || !command.draft_id || command.draft_id.length > 150) fail('Choose a draft.');
+    if (!NETWORKS.includes(command.network as Network)) fail('Choose Facebook or Instagram.');
+    if (command.alone !== undefined && typeof command.alone !== 'boolean') fail('Invalid studio command.');
+  }
   // Commands approved in the Telegram bot report back to that chat when they finish.
   if (command.notify_chat_id !== undefined && (!isText(command.notify_chat_id) || !/^-?\d{1,20}$/.test(command.notify_chat_id)))
     fail('Invalid studio command.');
@@ -410,4 +417,77 @@ export function validateCommand(input: unknown): Command {
     fail('Invalid studio settings.');
   if (action === 'set_pause_all' && typeof command.paused !== 'boolean') fail('Invalid pause setting.');
   return command;
+}
+
+// ---- Each network's own state, and the one-line summary of a draft ----
+export type NetworkStateName = 'waiting' | 'posting' | 'processing' | 'live' | 'failed' | 'not_confirmed' | 'skipped';
+export interface NetworkState { network: Network; state: NetworkStateName; url: string | null; reason: string | null }
+
+const SKIP_REASONS: Record<string, string> = {
+  link: "Link posts can't go to Instagram.",
+  facebook_uncertain: 'Facebook did not confirm the post, so Instagram was not tried.',
+  facebook_failed: 'Facebook failed, so Instagram was not tried.',
+};
+
+/** The state of every network a draft goes to (Facebook first). Works for old drafts too. */
+export function networkStates(draft: Draft): NetworkState[] {
+  const targets: Network[] = Array.isArray(draft.targets) && draft.targets.length ? draft.targets : ['facebook'];
+  const out: NetworkState[] = [];
+  const status = draft.status;
+  const early = ['draft', 'scheduled', 'deleted'].includes(status);
+  const busy = ['preparing', 'publishing'].includes(status);
+  let fbState: NetworkStateName | null = null;
+  if (targets.includes('facebook')) {
+    const has = Boolean(draft.facebook_id || draft.facebook_confirmed_at);
+    let state: NetworkStateName;
+    if (has && status === 'processing') state = 'processing';
+    else if (has) state = 'live';
+    else if (early) state = 'waiting';
+    else if (busy) state = 'posting';
+    else if (status === 'processing') state = 'processing';
+    else if (status === 'published') state = 'live';
+    else if (status === 'failed') state = 'failed';
+    else if (status === 'uncertain') state = 'not_confirmed';
+    else state = 'waiting';
+    fbState = state;
+    const reason = state === 'failed' || state === 'not_confirmed' ? (draft.error ?? null) : null;
+    out.push({ network: 'facebook', state, url: state === 'live' || state === 'processing' ? draft.facebook_url ?? null : null, reason });
+  }
+  if (targets.includes('instagram')) {
+    const ig = draft.instagram;
+    const alone = !targets.includes('facebook');
+    let state: NetworkStateName;
+    let reason: string | null = null;
+    if (ig?.status === 'skipped' && ig.reason !== 'link' && (early || busy)) state = early ? 'waiting' : 'posting';
+    else if (ig?.status === 'published') state = 'live';
+    else if (ig?.status === 'processing') state = 'processing';
+    else if (ig?.status === 'publishing') state = 'posting';
+    else if (ig?.status === 'failed') { state = 'failed'; reason = ig.error ?? null; }
+    else if (ig?.status === 'uncertain') { state = 'not_confirmed'; reason = ig.error ?? null; }
+    else if (ig?.status === 'skipped') { state = 'skipped'; reason = SKIP_REASONS[String(ig.reason)] ?? null; }
+    else if (draft.type === 'news' && !early && !busy) { state = 'skipped'; reason = SKIP_REASONS.link ?? null; }
+    else if (fbState === 'failed' || fbState === 'not_confirmed') {
+      state = 'skipped'; reason = SKIP_REASONS[fbState === 'failed' ? 'facebook_failed' : 'facebook_uncertain'] ?? null;
+    } else if (alone && status === 'failed') { state = 'failed'; reason = draft.error ?? null; }
+    else if (alone && status === 'uncertain') { state = 'not_confirmed'; reason = draft.error ?? null; }
+    else if (busy) state = 'posting';
+    else state = 'waiting';
+    out.push({ network: 'instagram', state, url: state === 'live' || state === 'processing' ? ig?.url ?? null : null, reason });
+  }
+  return out;
+}
+
+/** Networks that are live next to networks that failed, were not confirmed or were skipped; otherwise null. */
+export function partialSummary(draft: Draft): { live: NetworkState[]; other: NetworkState[] } | null {
+  const states = networkStates(draft);
+  const live = states.filter(item => item.state === 'live' || item.state === 'processing');
+  const other = states.filter(item => ['failed', 'not_confirmed', 'skipped'].includes(item.state));
+  return live.length && other.length ? { live, other } : null;
+}
+
+/** Networks that can be tried again on their own: not live, while the other network is live. */
+export function retryableNetworks(draft: Draft): Network[] {
+  const part = partialSummary(draft);
+  if (!part) return [];
+  return part.other.filter(item => item.network !== 'instagram' || draft.type !== 'news').map(item => item.network);
 }

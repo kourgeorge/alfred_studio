@@ -146,6 +146,16 @@ describe('validateCommand', () => {
         JSON.stringify(input)).toBe('ok');
   });
 
+  it('accepts retry_network for one network and refuses a missing draft or a wrong network', () => {
+    const base = { id: 'rn-1', action: 'retry_network', draft_id: 'd1', network: 'instagram' };
+    expect(ACTIONS).toContain('retry_network');
+    expect(outcome(validateCommand, base)).toBe('ok');
+    expect(outcome(validateCommand, { ...base, network: 'facebook', alone: true })).toBe('ok');
+    expect(outcome(validateCommand, { ...base, draft_id: undefined })).toBe('Choose a draft.');
+    expect(outcome(validateCommand, { ...base, network: 'tiktok' })).toBe('Choose Facebook or Instagram.');
+    expect(outcome(validateCommand, { ...base, alone: 'yes' })).toBe('Invalid studio command.');
+  });
+
   it('accepts the Facebook check, mark and retry commands and refuses a bad link', () => {
     const base = { id: 'fb-1', draft_id: 'd1' };
     expect(outcome(validateCommand, { ...base, action: 'check_facebook' })).toBe('ok');

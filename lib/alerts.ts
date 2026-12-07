@@ -4,6 +4,7 @@
 // waiting list once, and deliverAlerts sends what is waiting. A channel that fails is tried again on the
 // next check; a channel that worked is never sent to twice.
 import { type Env, effectiveEnv } from './secrets.ts';
+import { partialSummary, type Draft } from './state.ts';
 import { botSettings, type SettingsStore } from './telegram.ts';
 import { emailSettings, sendEmail, gmailTransport, type TransportFactory } from './email.ts';
 
@@ -124,8 +125,14 @@ function pendingAlerts(state: Json, now: Date, env: Env): Pending[] {
       const hebrew = unclear
         ? `התוצאה של פוסט ב${he} לא ברורה: ייתכן שהוא פורסם וייתכן שלא (${draft.id}).\nמה קרה: ${error}\n${post('he')}\nמה לעשות: בדקו את הדף ב${he}, ואז בסטודיו פתחו את הפוסט ובחרו בדיקה, סימון כפורסם או ניסיון חוזר.`
         : `פוסט ב${he} נכשל (${draft.id}).\nסיבה: ${error}\n${post('he')}\nמה לעשות: פתחו את הסטודיו ובחרו ניסיון חוזר.`;
-      return { key, kind: unclear ? 'post_unclear' : 'post_failed', text: { en, he: hebrew },
-        links: unclear ? [facebookPage(env), studio] : [studio] };
+      // Part of the post is live on the other network: say which is live (with its link) and which is not.
+      const live = (partialSummary(draft as Draft)?.live ?? []).filter(item => item.network !== where.toLowerCase());
+      const liveEn = live.map(item => `${item.network === 'instagram' ? 'Instagram' : 'Facebook'} is live${item.url ? ` (${item.url})` : ''}`).join(', ');
+      const liveHe = live.map(item => `${item.network === 'instagram' ? 'אינסטגרם' : 'פייסבוק'} פורסם${item.url ? ` (${item.url})` : ''}`).join(', ');
+      const partEn = live.length ? `Partly published: ${liveEn}. ${where} ${unclear ? 'is not confirmed' : 'failed'}.\n` : '';
+      const partHe = live.length ? `פורסם חלקית: ${liveHe}. ${he} ${unclear ? 'לא אושר' : 'נכשל'}.\n` : '';
+      return { key, kind: unclear ? 'post_unclear' : 'post_failed', text: { en: partEn + en, he: partHe + hebrew },
+        links: [...live.map(item => item.url ?? ''), ...(unclear ? [facebookPage(env), studio] : [studio])] };
     };
     // A Facebook publish error is saved as "uncertain" (with an error), so it counts as a failure too.
     if (draft.status === 'failed' || (draft.status === 'uncertain' && draft.error)) {

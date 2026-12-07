@@ -8,6 +8,8 @@ import { RunError } from '../lib/util.ts';
 import { MediaService, type MediaDeps, Studio, type StudioMedia } from '../lib/studio.ts';
 import { validatePostType, validateSchedule } from '../lib/schedule.ts';
 import { MemoryStore } from './memory-store.ts';
+import { alertFailures } from '../lib/alerts.ts';
+import { networkStates, partialSummary, retryableNetworks } from '../lib/state.ts';
 
 type Json = Record<string, any>;
 const UPLOAD_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -474,5 +476,103 @@ describe('a Facebook post that is not confirmed', () => {
     await publish(saved(draft), 'publish-0002');
     expect([saved(draft).status, saved(draft).instagram.status]).toEqual(['published', 'published']);
     await expect(act('retry_facebook', draft)).rejects.toBeInstanceOf(RunError);
+  });
+});
+
+// T-99: each network has its own state, and one network can be tried again without touching the other.
+describe('per-network state and retrying one network', () => {
+  const page = (posts: Json[]) => { pageFetch = async () => new Response(JSON.stringify({ data: posts }), { status: 200 }); };
+  let seq = 0;
+  const retry = (draft: Json, network: string, extra: Json = {}) =>
+    app.command({ id: `retry-${++seq}000`, action: 'retry_network', draft_id: draft.id, network, ...extra });
+  const states = (draft: Json) => Object.fromEntries(networkStates(saved(draft) as any).map(s => [s.network, s.state]));
+
+  it('Facebook live and Instagram failed: both states, a summary and a partial alert', async () => {
+    ig.failCreate = igErr;
+    const draft = addDraft('image', ['facebook', 'instagram']);
+    await publish(draft);
+    expect(states(draft)).toEqual({ facebook: 'live', instagram: 'failed' });
+    const part = partialSummary(saved(draft) as any)!;
+    expect(part.live.map(s => s.network)).toEqual(['facebook']);
+    expect(retryableNetworks(saved(draft) as any)).toEqual(['instagram']);
+    const sent: string[] = [];
+    const fetchFn = async (_url: string, init: any) => { sent.push(JSON.parse(init.body).text); return new Response('{}'); };
+    await alertFailures(store as any, { env: { TELEGRAM_BOT_TOKEN: 'tok', TELEGRAM_ALLOWED_USER_IDS: '42' }, fetchFn: fetchFn as any });
+    const text = sent.find(item => item.includes('Partly published'))!;
+    expect(text).toContain('Facebook is live (https://www.facebook.com/page/posts/real-1)');
+    expect(text).toContain('Instagram failed');
+    expect(text).toContain('Instagram did not accept the photo shape');
+  });
+
+  it('Retry Instagram only posts only to Instagram and leaves Facebook alone', async () => {
+    ig.failCreate = igErr;
+    const draft = addDraft('image', ['facebook', 'instagram']);
+    await publish(draft);
+    const keys = ['status', 'facebook_id', 'facebook_url', 'published_at'];
+    const facebook = Object.fromEntries(keys.map(k => [k, saved(draft)[k]]));
+    ig.failCreate = null;
+    ig.calls = [];
+    fbCalls.length = 0;
+    media.findInstagramPost = async () => null; // The duplicate guard looks first.
+    await retry(draft, 'instagram');
+    expect(fbCalls).toEqual([]);
+    expect(ig.calls.some(call => call[0] === 'photo')).toBe(true);
+    expect(states(draft)).toEqual({ facebook: 'live', instagram: 'live' });
+    expect(Object.fromEntries(keys.map(k => [k, saved(draft)[k]]))).toEqual(facebook);
+    await expect(retry(draft, 'instagram')).rejects.toBeInstanceOf(RunError); // Nothing left to retry.
+  });
+
+  it('Retry Instagram only does not post twice when the post is already there', async () => {
+    ig.failCreate = igErr;
+    const draft = addDraft('image', ['facebook', 'instagram']);
+    await publish(draft);
+    ig.calls = [];
+    media.findInstagramPost = async () => ({ id: 'ig-found', url: 'https://www.instagram.com/p/found/' });
+    await retry(draft, 'instagram');
+    expect(ig.calls).toEqual([]);
+    expect(saved(draft).instagram).toMatchObject({ status: 'published', id: 'ig-found' });
+  });
+
+  it('Retry Facebook only posts only to Facebook and leaves Instagram alone', async () => {
+    const draft = addDraft('image', ['facebook', 'instagram']);
+    fbFail = true;
+    fbError = new WorkflowError('Facebook post failed (400): {"error":{"code":100}}', 400);
+    await expect(publish(draft)).rejects.toBeInstanceOf(RunError);
+    expect(states(draft)).toEqual({ facebook: 'failed', instagram: 'skipped' });
+    fbFail = false;
+    page([]);
+    media.findInstagramPost = async () => null;
+    await retry(draft, 'instagram', { alone: true }); // Instagram goes out alone first.
+    expect(states(draft)).toEqual({ facebook: 'failed', instagram: 'live' });
+    expect(saved(draft).status).toBe('failed');
+    ig.calls = [];
+    fbCalls.length = 0;
+    await retry(draft, 'facebook');
+    expect(fbCalls).toHaveLength(1);
+    expect(ig.calls).toEqual([]);
+    expect(states(draft)).toEqual({ facebook: 'live', instagram: 'live' });
+    expect(saved(draft).error).toBeNull();
+  });
+
+  it('a skipped Instagram needs Facebook sorted first, or the owner posts it alone', async () => {
+    const draft = addDraft('image', ['facebook', 'instagram']);
+    fbFail = true;
+    fbError = new WorkflowError('Facebook post failed (400): {"error":{"code":100}}', 400);
+    await expect(publish(draft)).rejects.toBeInstanceOf(RunError);
+    fbFail = false;
+    await expect(retry(draft, 'instagram')).rejects.toBeInstanceOf(RunError); // Facebook is not live yet.
+    expect(ig.calls).toEqual([]);
+    page([]);
+    await publish(saved(draft), 'publish-0002'); // Facebook is sorted: Instagram runs too.
+    expect(states(draft)).toEqual({ facebook: 'live', instagram: 'live' });
+    // Facebook confirmed by hand but the Instagram step never ran: it can be posted once Facebook is live.
+    const other = addDraft('video', ['facebook', 'instagram']);
+    Object.assign(saved(other), { status: 'published', facebook_id: 'x', facebook_confirmed_at: '2030-01-07T09:00:00+00:00', sent_at: '2030-01-07T09:00:00+00:00',
+      instagram: { status: 'skipped', reason: 'facebook_uncertain' } });
+    media.findInstagramPost = async () => null;
+    ig.calls = [];
+    await retry(other, 'instagram');
+    expect(ig.calls.length).toBeGreaterThan(0);
+    expect(fbCalls.filter(c => c[0] === 'post_video_to_page')).toEqual([]);
   });
 });

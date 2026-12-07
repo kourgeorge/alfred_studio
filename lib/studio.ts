@@ -13,6 +13,7 @@ import * as content from './openai.ts';
 import { captionPrompt, hintPrompt, schedulePrompt, instagramLinesPrompt, openaiModels, saveModel, type ModelsApi, instagramCaptionText, applyModel } from './openai.ts';
 import { RunError, safeError, UserError, isInt, parseIso, pyLen, pyStr, pyStrip, decoder, sha256Hex, readLimited } from './util.ts';
 import { captureMissed, findMissed, remember, runId, deletePostType, postTypeList, postTypePrompt, resolvePostType, savePostType, syncFormatPrompt, POST_TYPE_ERROR, SOURCE_ERROR, TYPES, draftTargets, dueSlot, parseFuture, validateSchedule, validateTargets, deleteSource, folderFor, resolveSource, saveSource, sourceList } from './schedule.ts';
+import { networkStates, type Draft } from './state.ts';
 import { Google, questionsWithImages, questionKey } from './google.ts';
 import * as images from './images.ts';
 import { NewsService, publicUrl } from './news.ts';
@@ -642,6 +643,64 @@ export class Studio {
     return { found: false };
   }
 
+  /**
+   * Try one network again and never touch the other. It looks for an earlier copy first, so nothing is posted twice.
+   * Instagram needs Facebook to be live, unless the owner asks to post to Instagram alone.
+   */
+  private async retryNetwork(command: Json): Promise<unknown> {
+    const network = command.network;
+    const { state } = await this.store.read();
+    const found = findDraft(state, command.draft_id);
+    const states = networkStates(found as Draft);
+    const mine = states.find(item => item.network === network);
+    const other = states.find(item => item.network !== network);
+    if (!mine) throw new UserError(`This post does not go to ${network === 'instagram' ? 'Instagram' : 'Facebook'}.`);
+    if (!['failed', 'not_confirmed', 'skipped'].includes(mine.state))
+      throw new UserError(`${network === 'instagram' ? 'Instagram' : 'Facebook'} does not need another try.`);
+    const otherLive = other !== undefined && ['live', 'processing'].includes(other.state);
+    const attempt = String(command.id ?? '');
+    if (network === 'instagram') {
+      if (found.type === 'news') throw new UserError("Link posts can't go to Instagram.");
+      if (other && !otherLive && command.alone !== true)
+        throw new UserError('Facebook is not live yet. Sort Facebook first, or post to Instagram alone.');
+    } else if (!otherLive) {
+      throw new UserError('Instagram is not live, so use Publish to post again.');
+    }
+    this.active.add(String(found.id));
+    try {
+      const draft: Json = await this.store.change((s: Json) => {
+        const item = findDraft(s, found.id);
+        item.attempt_id = attempt;
+        item.sent_at = item.sent_at ?? nowIso(this.clock());
+        return structuredClone(item);
+      });
+      const media = await this.getMedia();
+      await this.step('Checking the photo or video…');
+      const data = await media.download(draft);
+      this.log(`[attempt ${attempt}] Retrying ${String(network)} only for draft ${draft.id}.`);
+      if (network === 'instagram') {
+        await this.step('Looking for an earlier copy on your Instagram account…');
+        const there = await this.guardInstagram(media, draft, attempt, false);
+        if (!there) {
+          await this.step('Publishing to Instagram…');
+          await this.publishInstagram(media, draft, data, false);
+        }
+        if (draft.type === 'video') await this.refreshInstagram();
+      } else {
+        const there = await this.guardFacebook(media, draft, attempt);
+        if (!there) {
+          await this.step('Publishing to Facebook…');
+          await this.publishFacebook(media, draft, data, false, attempt);
+        }
+        await this.store.change((s: Json) => Object.assign(findDraft(s, draft.id), { error: null, error_detail: null, uncertain_at: null }));
+        if (draft.type === 'video') await this.refreshVideos();
+      }
+      return { network };
+    } finally {
+      this.active.delete(String(found.id));
+    }
+  }
+
   private async publishInstagram(media: StudioMedia, draft: Json, data: Uint8Array, alone: boolean): Promise<void> {
     let failure: unknown = null;
     let result: Json;
@@ -960,6 +1019,7 @@ export class Studio {
     if (action === 'check_facebook') return this.checkFacebook(command);
     if (action === 'mark_published') return this.markFacebookPublished(command);
     if (action === 'retry_facebook') return this.retryFacebook(command);
+    if (action === 'retry_network') return this.retryNetwork(command);
     if (action === 'check_processing') return this.checkProcessing(command);
     if (action === 'mark_live') return this.markProcessingLive(command);
     if (action === 'mark_processing_failed') return this.markProcessingFailed(command);

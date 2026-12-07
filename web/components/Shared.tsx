@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactElement, type ReactNode } from 'react';
-import type { Draft, Network } from '../../lib/state.ts';
+import { networkStates, partialSummary, retryableNetworks, type Draft, type Network, type NetworkStateName } from '../../lib/state.ts';
 import { loadPreview } from '../api.ts';
 import { Icon } from './icons.tsx';
 import { locale, number, sourceMessage, t } from '../i18n/i18n.ts';
@@ -106,21 +106,50 @@ export function ProcessingActions({ draft, disabled }: { draft: Draft; disabled:
   );
 }
 
-/** One small status chip per network, once a post that involves Instagram has been sent. */
+const stateClass: Record<NetworkStateName, string> = { waiting: 'preparing', posting: 'publishing', processing: 'processing',
+  live: 'published', failed: 'failed', not_confirmed: 'uncertain', skipped: 'skipped' };
+
+/** One status chip per network (Waiting, Posting, Processing, Live with link, Failed with reason, Not confirmed, Skipped), once a post that involves Instagram has been sent. */
 export function NetworkBadges({ draft }: { draft: Draft }): ReactElement | null {
   const targets = postTargets(draft);
   if (['draft', 'scheduled', 'deleted'].includes(draft.status) || (!targets.includes('instagram') && !draft.instagram)) return null;
-  const labels: Record<string, string> = { published: t('Published'), processing: t('Processing'), publishing: t('Publishing'),
-    preparing: t('Preparing'), skipped: t('Skipped'), failed: t('Failed'), uncertain: t('Not confirmed') };
-  const rows: [Network, string][] = [];
-  if (targets.includes('facebook')) rows.push(['facebook', draft.status === 'failed' && draft.facebook_id ? 'published' : draft.status]);
-  const ig = draft.instagram?.status || (targets.includes('instagram') ? draft.status : null);
-  if (ig) rows.push(['instagram', ig]);
+  const labels: Record<NetworkStateName, string> = { waiting: t('Waiting'), posting: t('Posting'), processing: t('Processing'),
+    live: t('Live ✓'), failed: t('Failed'), not_confirmed: t('Not confirmed'), skipped: t('Skipped') };
+  const rows = networkStates(draft);
+  const part = partialSummary(draft);
   return (
-    <div className="network-badges">{rows.map(([network, status]) => (
-      <span key={network} className={`network-badge ${status}`} data-network={network}>
-        <NetworkIcon network={network} /> {networkNames[network]} · {labels[status] || status}
-      </span>))}
+    <div className="network-badges">{rows.map(row => {
+      const link = sourceUrl(row.url);
+      return (
+        <span key={row.network} className={`network-badge ${stateClass[row.state]}`} data-network={row.network} data-state={row.state}>
+          <NetworkIcon network={row.network} /> {networkNames[row.network]} · {labels[row.state]}
+          {link && <> <a href={link} target="_blank" rel="noopener noreferrer">{t('Open')}</a></>}
+          {row.reason && row.state !== 'live' && <> ({t(sourceMessage(row.reason))})</>}
+        </span>);
+    })}
+    {part && <span className="network-summary" data-summary="partial">{t('Partly published')}: {rows.map(r => `${networkNames[r.network]} ${labels[r.state].toLowerCase()}`).join(', ')}</span>}
+    </div>
+  );
+}
+
+/** "Retry Instagram only" / "Retry Facebook only": shown when one network is live and the other is not. */
+export function RetryNetworkButtons({ draft, disabled }: { draft: Draft; disabled: boolean }): ReactElement | null {
+  const { command } = useStudio();
+  const networks = retryableNetworks(draft);
+  const states = networkStates(draft);
+  const alone = states.find(item => item.network === 'instagram')?.state === 'skipped' && draft.type !== 'news'
+    && !partialSummary(draft)?.live.length && postTargets(draft).includes('facebook');
+  if (!networks.length && !alone) return null;
+  return (
+    <div className="action-bar retry-network">
+      {networks.map(network => (
+        <button key={network} className="btn secondary" data-action={`retry-${network}-only`} disabled={disabled}
+          onClick={() => void command({ action: 'retry_network', draft_id: draft.id, network }, t('Saving…'), t('Finished'))}>
+          <Icon name="refresh" /> {network === 'instagram' ? t('Retry Instagram only') : t('Retry Facebook only')}</button>))}
+      {alone && (
+        <button className="btn secondary" data-action="post-instagram-alone" disabled={disabled}
+          onClick={() => void command({ action: 'retry_network', draft_id: draft.id, network: 'instagram', alone: true }, t('Saving…'), t('Finished'))}>
+          <Icon name="send" /> {t('Post to Instagram alone')}</button>)}
     </div>
   );
 }

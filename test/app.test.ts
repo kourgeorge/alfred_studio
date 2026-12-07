@@ -113,6 +113,9 @@ describe('commands', () => {
         description: 'Parking practice', caption_style: 'professional' },
       { id: 'news-generate-123', action: 'generate', type: 'news', caption_style: 'neutral' },
       { id: 'prompt-news-123', action: 'save_prompt', type: 'news', prompt: 'Write about the news', revision: 0 },
+      { id: 'retry-ig-only', action: 'retry_network', draft_id: 'd1', network: 'instagram' },
+      { id: 'retry-fb-only', action: 'retry_network', draft_id: 'd1', network: 'facebook' },
+      { id: 'post-ig-alone', action: 'retry_network', draft_id: 'd1', network: 'instagram', alone: true },
       { id: 'models-refresh', action: 'refresh_models' },
       { id: 'model-save', action: 'save_model', model: 'gpt-5-mini', revision: 0 },
     ];
@@ -132,6 +135,8 @@ describe('commands', () => {
     for (const invalid of [{ model: '' }, { model: '../../private' }, { model: 123 }, { model: 'x'.repeat(151) }, { revision: -1 }, { revision: null }])
       expect((await post({ ...model, ...invalid })).statusCode, JSON.stringify(invalid)).toBe(400);
     expect((await post({ id: '123', action: 'run_shell' })).statusCode).toBe(400);
+    for (const bad of [{ network: 'instagram' }, { draft_id: 'd1', network: 'tiktok' }, { draft_id: 'd1', network: 'instagram', alone: 'yes' }])
+      expect((await post({ id: 'retry-bad', action: 'retry_network', ...bad })).statusCode, JSON.stringify(bad)).toBe(400);
     const prompt = { id: 'prompt-save-123', action: 'save_prompt', type: 'question', prompt: 'x', revision: 0 };
     for (const invalid of [{ prompt: '' }, { prompt: 'x'.repeat(8001) }, { type: 'unknown' }, { revision: -1 }, { revision: null }])
       expect((await post({ ...prompt, ...invalid })).statusCode, JSON.stringify(invalid)).toBe(400);

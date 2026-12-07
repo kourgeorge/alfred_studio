@@ -681,8 +681,8 @@ test('post editor picks Facebook and Instagram, checks the Instagram caption lim
   await page.getByRole('button',{name:'Publish now'}).click();
   await page.getByRole('button',{name:'Simulate publishing'}).click();
   await expect(page.locator('#toast')).toContainText('Facebook and Instagram accepted your post');
-  await expect(page.locator('.caption-panel .network-badge[data-network="facebook"]')).toContainText('Published');
-  await expect(page.locator('.caption-panel .network-badge[data-network="instagram"]')).toContainText('Published');
+  await expect(page.locator('.caption-panel .network-badge[data-network="facebook"]')).toContainText('Live');
+  await expect(page.locator('.caption-panel .network-badge[data-network="instagram"]')).toContainText('Live');
 });
 
 test('news posts skip Instagram and recurring schedules save their networks', async ({page}) => {
