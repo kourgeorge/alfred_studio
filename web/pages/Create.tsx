@@ -69,6 +69,7 @@ export function Create(): ReactElement {
   if (latest?.id !== frozen.current?.id || (wasPending.current && !studio.pending) || (frozen.current && !latest)) frozen.current = latest;
   wasPending.current = studio.pending;
   const draft = frozen.current;
+  const [fbLink, setFbLink] = useState('');
   const [sourceMode, setSourceMode] = useState<SourceMode>(seed.type === 'news' ? 'news' : draft?.type === 'news' ? 'news' : 'library');
   const [selectedType, setSelectedType] = useState(seed.type || 'image');
   const [postTypeId, setPostTypeId] = useState<string | null>(null);
@@ -372,6 +373,19 @@ export function Create(): ReactElement {
               <span>{t(draft.source.region === 'israel' ? 'Israel' : 'World')} · {t('Source date: {date}', { date: formatDate(draft.source.source_date) })}</span>
               <p>{t('Shares the original article or video as a link. Facebook controls its final preview.')}</p></div>)}
           {draft.error && <div className="form-error">{t(sourceMessage(draft.error))}</div>}
+          {draft.status === 'uncertain' && draft.error_detail && <p className="field-hint">{t('Details: {error}', { error: t(sourceMessage(draft.error_detail)) })}</p>}
+          {draft.status === 'uncertain' && targets.includes('facebook') && (
+            <div className="uncertain-actions">
+              <p className="field-hint">{t('We could not tell if Facebook published this post. Check first, so it is not posted twice.')}</p>
+              <div className="action-bar">
+                <button className="btn primary" data-action="check-facebook" disabled={dis}
+                  onClick={() => void command({ action: 'check_facebook', draft_id: draft.id }, t('Looking for the post on your Facebook page…'), t('Facebook check finished'))}><Icon name="refresh" /> {t('Check Facebook')}</button>
+                <button className="btn secondary" data-action="mark-published" disabled={dis}
+                  onClick={() => void command({ action: 'mark_published', draft_id: draft.id, ...(fbLink.trim() ? { url: fbLink.trim() } : {}) }, t('Saving…'), t('Marked as published'))}><Icon name="check" /> {t("It's on Facebook")}</button>
+                <button className="btn secondary" data-action="retry-facebook" disabled={dis}
+                  onClick={() => void command({ action: 'retry_facebook', draft_id: draft.id }, t('Saving…'), t('The post is ready to publish again'))}><Icon name="send" /> {t("It's not there: try again")}</button></div>
+              <label htmlFor="facebook-link">{t('Link to the post on Facebook (optional)')}</label>
+              <input id="facebook-link" type="url" dir="ltr" value={fbLink} disabled={dis} onChange={e => setFbLink(e.target.value)} placeholder="https://www.facebook.com/…" /></div>)}
           {draft.status === 'scheduled' && <div className="inline-note"><Icon name="calendar" /> {t('Scheduled for {date}', { date: formatDate(draft.scheduled_at) })}</div>}
           {canEdit && (
             <>

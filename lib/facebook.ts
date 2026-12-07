@@ -11,9 +11,12 @@ export interface GraphConfig {
 
 /** An expected failure with a message that is safe to show. */
 export class WorkflowError extends Error {
-  constructor(message: string) {
+  /** The HTTP status when Facebook answered with an error response. */
+  readonly status: number | undefined;
+  constructor(message: string, status?: number) {
     super(message);
     this.name = 'WorkflowError';
+    this.status = status;
   }
 }
 
@@ -42,7 +45,7 @@ async function send(
 ): Promise<Record<string, unknown>> {
   const response = await fetchFn(url, { method: 'POST', body, signal: AbortSignal.timeout(timeoutMs) });
   if (!response.ok) {
-    throw new WorkflowError(`${what} failed (${response.status}): ${await response.text()}`);
+    throw new WorkflowError(`${what} failed (${response.status}): ${await response.text()}`, response.status);
   }
   return (await response.json()) as Record<string, unknown>;
 }

@@ -152,5 +152,7 @@ export function safeError(error: unknown): string {
     if (match[1] === '190') return 'Facebook access token is invalid or expired. Update it in Settings.';
     return `Facebook rejected the request (code ${match[1]}). Check page permissions and credentials.`;
   }
+  const http = /^Facebook.* failed \((\d{3})\)/.exec(text);
+  if (http) return `Facebook rejected the request (HTTP ${http[1]}). Check page permissions and credentials.`;
   return 'The operation failed. Check credentials and the workflow log, then refresh the dashboard.';
 }

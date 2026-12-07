@@ -69,6 +69,8 @@ export interface Draft {
   scheduled_at?: IsoTime | null;
   attempt_id?: string | null;
   error?: string | null;
+  error_detail?: string | null;
+  uncertain_at?: IsoTime | null;
   published_at?: IsoTime | null;
   facebook_id?: string | null;
   facebook_url?: string | null;

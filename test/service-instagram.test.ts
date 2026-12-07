@@ -60,6 +60,8 @@ let media: MediaService;
 let app: Studio;
 let fbCalls: [string, string][];
 let fbFail: boolean;
+let fbError: Error | null;
+let pageFetch: (url: string) => Promise<Response>;
 let gateway: string | undefined;
 let now: Date;
 
@@ -69,11 +71,13 @@ beforeEach(async () => {
   ig = new FakeInstagram();
   fbCalls = [];
   fbFail = false;
+  fbError = null;
+  pageFetch = async () => { throw new Error('no network in tests'); };
   gateway = 'https://gateway.example';
   now = utc(2030, 1, 7, 9, 0);
   const post = (name: string) => async (_c: unknown, _data: unknown, message: string) => {
     fbCalls.push([name, message]);
-    if (fbFail) throw new Error('No answer');
+    if (fbFail) throw fbError ?? new Error('No answer');
     return name === 'post_video_to_page' ? { id: 'fb-video' } : { id: 'fb-1', post_id: 'page_fb-1' };
   };
   const deps: Partial<MediaDeps> = {
@@ -81,7 +85,7 @@ beforeEach(async () => {
     facebook: { postPhotoToPage: post('post_photo_to_page'), postVideoToPage: post('post_video_to_page'), postLinkToPage: post('post_link_to_page') } as any,
     sleep: async () => {},
     gatewayUrl: () => gateway,
-    fetch: (async () => { throw new Error('no network in tests'); }) as any,
+    fetch: ((url: string) => pageFetch(String(url))) as any,
   };
   media = new MediaService({ fbGraphVersion: 'v23.0', fbPageAccessToken: 'token', fbPageId: 'page', igUserId: 'ig-user' } as any, store, deps);
   media.videoStatus = async () => ({ status: { publishing_phase: { publish_status: 'pending' } } });
@@ -380,5 +384,86 @@ describe('Instagram schedules and captions', () => {
 
   it('a news post type cannot default to Instagram only', () => {
     expect(() => validatePostType({ name: 'N', format: 'news', targets: ['instagram'] })).toThrow(/cannot post/);
+  });
+});
+
+describe('a Facebook post that is not confirmed', () => {
+  const page = (posts: Json[]) => { pageFetch = async () => new Response(JSON.stringify({ data: posts }), { status: 200 }); };
+  let seq = 0;
+  const act = (action: string, draft: Json, extra: Json = {}) => app.command({ id: `${action}-${++seq}000`, action, draft_id: draft.id, ...extra });
+
+  it('a 4xx answer from Facebook means failed, with the real message, and it can be tried again', async () => {
+    fbFail = true;
+    fbError = new WorkflowError('Facebook post failed (400): {"error":{"code":100}}', 400);
+    const draft = addDraft('image', ['facebook', 'instagram']);
+    await expect(publish(draft)).rejects.toBeInstanceOf(RunError);
+    let item = saved(draft);
+    expect(item.status).toBe('failed');
+    expect(item.error).toContain('code 100');
+    expect(item.instagram).toBeUndefined();
+    fbFail = false;
+    await publish(item, 'publish-0002');
+    expect(saved(draft).status).toBe('published');
+  });
+
+  it('a network error is uncertain and the real error is saved', async () => {
+    fbFail = true;
+    fbError = new WorkflowError('Facebook post failed (502): bad gateway', 502);
+    const draft = addDraft('image');
+    await expect(publish(draft)).rejects.toBeInstanceOf(RunError);
+    const item = saved(draft);
+    expect(item.status).toBe('uncertain');
+    expect(item.error).toContain('did not confirm');
+    expect(item.error_detail).toContain('HTTP 502');
+  });
+
+  it('check finds the post: published with its link, and Instagram goes ahead', async () => {
+    fbFail = true;
+    const draft = addDraft('image', ['facebook', 'instagram'], 'Hello  world');
+    await expect(publish(draft)).rejects.toBeInstanceOf(RunError);
+    page([{ id: '1_2', message: 'Other' }, { id: '1_3', message: 'Hello world', permalink_url: 'https://www.facebook.com/1/posts/3' }]);
+    await expect(act('check_facebook', draft)).resolves.toEqual({ found: true, url: 'https://www.facebook.com/1/posts/3' });
+    const item = saved(draft);
+    expect([item.status, item.facebook_id, item.facebook_url]).toEqual(['published', '1_3', 'https://www.facebook.com/1/posts/3']);
+    expect(item.instagram.status).toBe('published');
+  });
+
+  it('check finds nothing: it says so and the post can still be tried again', async () => {
+    fbFail = true;
+    const draft = addDraft('image');
+    await expect(publish(draft)).rejects.toBeInstanceOf(RunError);
+    page([{ id: '1_2', message: 'Other' }]);
+    await expect(act('check_facebook', draft)).resolves.toEqual({ found: false });
+    expect(saved(draft).status).toBe('uncertain');
+    expect(saved(draft).error).toContain('did not find');
+    fbFail = false;
+    await act('retry_facebook', draft);
+    expect(saved(draft)).toMatchObject({ status: 'draft', error: null });
+    await publish(saved(draft), 'publish-0002');
+    expect(saved(draft).status).toBe('published');
+  });
+
+  it('"It is on Facebook" marks it published (link optional) and runs the skipped Instagram step', async () => {
+    fbFail = true;
+    const draft = addDraft('image', ['facebook', 'instagram']);
+    await expect(publish(draft)).rejects.toBeInstanceOf(RunError);
+    expect(ig.calls).toEqual([]);
+    await expect(act('mark_published', draft, { url: 'https://evil.example/x' })).rejects.toBeInstanceOf(RunError);
+    await act('mark_published', draft, { url: 'https://www.facebook.com/page/posts/9' });
+    const item = saved(draft);
+    expect([item.status, item.facebook_url]).toEqual(['published', 'https://www.facebook.com/page/posts/9']);
+    expect(item.instagram.status).toBe('published');
+  });
+
+  it('"Not there, try again" clears the skipped Instagram step so a retry posts to both', async () => {
+    fbFail = true;
+    const draft = addDraft('image', ['facebook', 'instagram']);
+    await expect(publish(draft)).rejects.toBeInstanceOf(RunError);
+    fbFail = false;
+    await act('retry_facebook', draft);
+    expect(saved(draft).instagram).toBeUndefined();
+    await publish(saved(draft), 'publish-0002');
+    expect([saved(draft).status, saved(draft).instagram.status]).toEqual(['published', 'published']);
+    await expect(act('retry_facebook', draft)).rejects.toBeInstanceOf(RunError);
   });
 });

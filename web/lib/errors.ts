@@ -32,7 +32,7 @@ interface Rule { test: (text: string) => boolean; message: string }
 // The first rule that matches wins. Messages are English keys: t() translates them.
 // An empty message means the server text is already clear and is shown as it is.
 const RULES: Rule[] = [
-  { test: x => /will not be retried automatically|check instagram before|^save the .* then test the connection again/.test(x), message: '' },
+  { test: x => /will not be retried automatically|did not confirm this post|check instagram before|^save the .* then test the connection again/.test(x), message: '' },
   { test: x => /facebook/.test(x) && /(token|expired|code 190|oauth|invalid)/.test(x) && !/permission/.test(x),
     message: 'Facebook rejected the key. Check it in Settings → Connections, then try again.' },
   { test: x => /facebook/.test(x) && /(permission|code 10\b|code 200)/.test(x),

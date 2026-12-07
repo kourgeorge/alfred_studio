@@ -34,7 +34,7 @@ export interface StudioStore {
 }
 
 /** What the studio uses from MediaService. Tests pass fakes. */
-export type StudioMedia = Pick<MediaService, 'config' | 'prepare' | 'prepareUpload' | 'regenerateText' | 'prepareUploadText' | 'checkUpload'
+export type StudioMedia = Pick<MediaService, 'config' | 'findFacebookPost' | 'prepare' | 'prepareUpload' | 'regenerateText' | 'prepareUploadText' | 'checkUpload'
   | 'instagramCaption' | 'download' | 'publish' | 'videoStatus' | 'publishInstagram' | 'finishInstagram'
   | 'instagramStatus' | 'instagramStats' | 'removeMedia'>;
 
@@ -308,11 +308,22 @@ export class Studio {
       result = await media.publish(draft, data);
       if (!result.id) throw new Error('Facebook did not return a post ID.');
     } catch (error) {
-      const extra = instagramNext ? { instagram: { status: 'skipped', reason: 'facebook_uncertain' } } : {};
-      await this.store.change((state: Json) => Object.assign(findDraft(state, draft.id), {
-        status: 'uncertain',
-        error: 'Facebook did not return a confirmed result. Check the Facebook page before taking any further action. This post will not be retried automatically.',
-        ...extra }));
+      // An error answer from Facebook (a 4xx) means the post was not made: safe to try again.
+      const refused = error instanceof WorkflowError && error.status !== undefined
+        && error.status >= 400 && error.status < 500 && error.status !== 408;
+      const reason = safeError(error);
+      this.log(`Facebook publish for draft ${draft.id} ${refused ? 'was refused' : 'is unconfirmed'}: ${reason}`);
+      if (refused) {
+        await this.store.change((state: Json) => Object.assign(findDraft(state, draft.id), { status: 'failed', error: reason }));
+      } else {
+        const extra = instagramNext ? { instagram: { status: 'skipped', reason: 'facebook_uncertain' } } : {};
+        await this.store.change((state: Json) => Object.assign(findDraft(state, draft.id), {
+          status: 'uncertain',
+          uncertain_at: nowIso(this.clock()),
+          error: UNCERTAIN_FB,
+          error_detail: reason,
+          ...extra }));
+      }
       throw error;
     }
     // Include the receipt in the log even if the state API later fails.
@@ -324,6 +335,79 @@ export class Studio {
         facebook_id: String(result.id), facebook_url: url });
       markPosted(state, item);
     });
+  }
+
+  private async uncertainFacebookDraft(draftId: unknown): Promise<Json> {
+    const { state } = await this.store.read();
+    const draft = findDraft(state, draftId);
+    if (draft.status !== 'uncertain' || !draftTargets(draft).includes('facebook'))
+      throw new UserError('This post is not waiting for a Facebook check.');
+    return draft;
+  }
+
+  /** The owner (or the page check) says the post is on Facebook: mark it published, then let Instagram go ahead. */
+  private async confirmFacebook(draft: Json, found: { id: string | null; url: string | null }): Promise<void> {
+    await this.store.change((state: Json) => {
+      const item = findDraft(state, draft.id);
+      if (item.status !== 'uncertain') throw new UserError('This post is not waiting for a Facebook check.');
+      Object.assign(item, { status: item.type === 'video' ? 'processing' : 'published', published_at: nowIso(this.clock()),
+        facebook_id: found.id, facebook_url: found.url, error: null, error_detail: null });
+      markPosted(state, item);
+    });
+    const { state } = await this.store.read();
+    const item = findDraft(state, draft.id);
+    if (item.instagram?.status === 'skipped' && item.instagram.reason === 'facebook_uncertain' && draftTargets(item).includes('instagram')) {
+      const media = await this.getMedia();
+      await this.step('Publishing to Instagram…');
+      const data = await media.download(item);
+      await this.publishInstagram(media, item, data, false);
+    }
+  }
+
+  private async checkFacebook(command: Json): Promise<unknown> {
+    const draft = await this.uncertainFacebookDraft(command.draft_id);
+    await this.step('Looking for the post on your Facebook page…');
+    const media = await this.getMedia();
+    const at = parseIso(draft.uncertain_at)?.date ?? this.clock();
+    const post = await media.findFacebookPost(draft, new Date(at.getTime() - 24 * 3600 * 1000));
+    if (!post) {
+      await this.store.change((state: Json) => {
+        findDraft(state, draft.id).error = 'We looked at your recent Facebook posts and did not find this one. You can try again.';
+      });
+      return { found: false };
+    }
+    await this.confirmFacebook(draft, post);
+    return { found: true, url: post.url };
+  }
+
+  private async markFacebookPublished(command: Json): Promise<unknown> {
+    const draft = await this.uncertainFacebookDraft(command.draft_id);
+    let url: string | null = null;
+    if (typeof command.url === 'string' && command.url.trim()) {
+      try {
+        const parsed = new URL(command.url.trim());
+        if (parsed.protocol !== 'https:' || !/^(www\.|m\.)?(facebook\.com|fb\.com|fb\.watch)$/.test(parsed.hostname)) throw new Error('host');
+        url = parsed.href;
+      } catch {
+        throw new UserError('Paste the link of the post from facebook.com, or leave it empty.');
+      }
+    }
+    await this.confirmFacebook(draft, { id: null, url });
+    return null;
+  }
+
+  private async retryFacebook(command: Json): Promise<unknown> {
+    const draft = await this.uncertainFacebookDraft(command.draft_id);
+    await this.store.change((state: Json) => {
+      const item = findDraft(state, draft.id);
+      if (item.status !== 'uncertain') throw new UserError('This post is not waiting for a Facebook check.');
+      item.status = 'draft';
+      item.error = null;
+      item.error_detail = null;
+      item.scheduled_at = null;
+      if (item.instagram?.reason === 'facebook_uncertain') delete item.instagram;
+    });
+    return null;
   }
 
   private async publishInstagram(media: StudioMedia, draft: Json, data: Uint8Array, alone: boolean): Promise<void> {
@@ -524,6 +608,9 @@ export class Studio {
     if (action === 'regenerate_caption') return this.regenerateCaption(command);
     if (action === 'replace_media') return this.replaceMedia(command);
     if (action === 'publish') return this.publish(command);
+    if (action === 'check_facebook') return this.checkFacebook(command);
+    if (action === 'mark_published') return this.markFacebookPublished(command);
+    if (action === 'retry_facebook') return this.retryFacebook(command);
     if (action === 'save_draft' || action === 'schedule_draft' || action === 'cancel_draft') {
       const date = action === 'schedule_draft' ? parseFuture(command.scheduled_at, this.clock()) : null;
       return this.store.change((state: Json) => {
@@ -853,6 +940,8 @@ export class InstagramUncertain extends Error {
   readonly uncertain = true;
 }
 
+const UNCERTAIN_FB = 'Facebook did not confirm this post. Check your Facebook page, then choose what to do below.';
+
 export const digest = (data: Uint8Array): string => createHash('sha256').update(data).digest('hex');
 
 /** Where uploads are read from, and where temporary public media links are staged. */
@@ -1022,6 +1111,24 @@ export class MediaService {
     if (draft.type === 'news') return this.deps.facebook.postLinkToPage(c, draft.source.url, draft.text);
     if (draft.type === 'video') return this.deps.facebook.postVideoToPage(c, data, draft.text);
     return this.deps.facebook.postPhotoToPage(c, data, draft.text);
+  }
+
+  /** Look through the page's recent posts for one with this caption. Returns its id and link, or null. */
+  async findFacebookPost(draft: Json, since: Date): Promise<{ id: string; url: string | null } | null> {
+    const c = this.config;
+    const query = new URLSearchParams({ fields: 'id,message,permalink_url,created_time', limit: '50',
+      since: String(Math.floor(since.getTime() / 1000)) });
+    const response = await this.deps.fetch(`https://graph.facebook.com/${c.fbGraphVersion}/${c.fbPageId}/published_posts?${query}`, {
+      headers: { Authorization: `Bearer ${c.fbPageAccessToken}` }, signal: AbortSignal.timeout(30000) });
+    if (!response.ok) throw new WorkflowError(`Facebook page check failed (${response.status}).`, response.status);
+    const body = (await response.json()) as Json;
+    const norm = (value: unknown): string => String(value ?? '').replace(/\s+/g, ' ').trim();
+    const wanted = norm(draft.text);
+    const hit = ((body.data ?? []) as Json[]).find(post => wanted && norm(post.message) === wanted);
+    if (!hit) return null;
+    const link = typeof hit.permalink_url === 'string' ? hit.permalink_url : '';
+    const url = link.startsWith('/') ? `https://www.facebook.com${link}` : link || `https://www.facebook.com/${String(hit.id)}`;
+    return { id: String(hit.id), url };
   }
 
   async videoStatus(videoId: string): Promise<Json> {
