@@ -17,6 +17,16 @@ import { ALERT_EVENTS, alertSettingsOf, type AlertEvent, type AlertSettings } fr
 const kindNames = (): Record<SourceKind, string> => ({ image: t('Photos'), video: t('Videos'), question: t('Question forms') });
 const inUseMessage = (names: string[]): string => t('This source is used by: {names}. Choose another source for those schedules first.', { names: names.join(', ') });
 
+/** Asks the browser to warn before the page is closed or reloaded while something typed is not saved. */
+function useUnsavedWarning(dirty: boolean): void {
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+}
+
 // ---- Google Drive sources ----
 
 function SourceForm({ id }: { id?: string }): ReactElement {
@@ -110,6 +120,7 @@ export function StudioPanel(): ReactElement {
   const [name, setName] = useState(state.studio_settings?.name ?? '');
   const [zone, setZone] = useState(profile.timezone);
   const changed = name.trim() !== (state.studio_settings?.name ?? '') || zone !== profile.timezone;
+  useUnsavedWarning(changed);
   function save(event: FormEvent) {
     event.preventDefault();
     const next = { name: name.trim(), timezone: zone };
@@ -187,6 +198,7 @@ export function AlertsPanel(): ReactElement {
   const labels = alertLabels();
   const flip = (event: AlertEvent, channel: 'email' | 'telegram') =>
     setDraft(prev => ({ ...prev, events: { ...prev.events, [event]: { ...prev.events[event], [channel]: !prev.events[event][channel] } } }));
+  useUnsavedWarning(changed);
   function save(event: FormEvent) {
     event.preventDefault();
     if (demo) { patchState(s => ({ ...s, alert_settings: draft })); toast(t('Alert settings saved')); return; }
@@ -257,6 +269,8 @@ export function Connections({ section, secretNames, secretsLoaded, secretsError 
   const [error, setError] = useState('');
   const [added, setAdded] = useState<Set<string>>(new Set());
   const accounts = section === 'accounts';
+  const dirty = Object.values(typed).some(value => value !== '');
+  useUnsavedWarning(dirty);
 
   const configured = (name: string): ReactElement => {
     const set = demo || secretNames.has(name) || added.has(name);
@@ -353,7 +367,8 @@ export function Connections({ section, secretNames, secretsLoaded, secretsError 
             <p className="field-hint">{t('Several addresses: separate them with a comma or a new line (up to 10).')}</p>
             <EmailTest /></section>}
           <div id="settings-error" className="form-error" role="alert">{error ? error : t(sourceMessage(secretsError))}</div>
-          <div className="settings-save"><span><Icon name="lock" /> {t('Blank fields keep existing values.')}</span>
+          <div className={`settings-save ${dirty ? 'settings-save-sticky' : ''}`} data-dirty={dirty ? 'true' : undefined}>
+            <span role={dirty ? 'status' : undefined}>{dirty ? <><Icon name="info" /> {t('You have unsaved changes. Save them with the button below.')}</> : <><Icon name="lock" /> {t('Blank fields keep existing values.')}</>}</span>
             <button type="submit" className="btn primary" disabled={blocked || busy}>{busy ? t('Saving…') : <><Icon name="check" /> {t('Save credentials')}</>}</button></div>
         </form>
         <aside className="settings-aside">

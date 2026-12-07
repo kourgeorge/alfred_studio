@@ -24,7 +24,7 @@ describe('Layout', () => {
     render(<Layout page="overview" profile={studioProfile(state)} onLanguage={vi.fn()} onLock={vi.fn()}>x</Layout>);
     expect(document.querySelector('.workspace-card strong')?.textContent).toBe('Dana Levi');
     expect(document.querySelector('.workspace-card .avatar')?.textContent).toBe('DL');
-    expect(screen.getByText('Times shown in Europe/London time unless specified')).toBeTruthy();
+    expect(screen.getByText('Times shown in Greenwich Mean Time unless specified')).toBeTruthy();
     expect(document.body.textContent).not.toContain('Alfred Kour');
   });
 

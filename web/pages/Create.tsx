@@ -10,7 +10,7 @@ import { NetworkChoices } from '../components/NetworkChoices.tsx';
 import { studioProfile } from '../components/Layout.tsx';
 import { SourceSelect } from '../components/ScheduleForm.tsx';
 import { useStudio, type UploadJob } from '../lib/studio.ts';
-import { INSTAGRAM_CAPTION_LIMIT, editable, formatDate, inZone, newsUrl, postTargets, sourceUrl, typeName, zonedParts } from '../lib/utils.ts';
+import { INSTAGRAM_CAPTION_LIMIT, editable, formatDate, inZone, newsUrl, postTargets, sourceUrl, typeName, zonedParts, zoneName } from '../lib/utils.ts';
 
 type SourceMode = 'library' | 'upload' | 'news';
 interface Selection { id: string; file: File; details: FileDetails; url: string; manifest: UploadManifest | null }
@@ -48,7 +48,7 @@ function OneTimeForm({ onSchedule }: { onSchedule: (when: Date) => void }): Reac
   const { closeModal } = useStudio();
   return (
     <form id="one-time-form" onSubmit={submit}>
-      <label htmlFor="post-date">{t('Date & time · {zone}', { zone: timezone })}</label>
+      <label htmlFor="post-date">{t('Date & time · {zone}', { zone: zoneName(timezone) })}</label>
       <input id="post-date" name="date" type="datetime-local" defaultValue={`${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`} required />
       <div id="one-time-error" className="form-error" role="alert">{error}</div>
       <div className="modal-actions"><button className="btn secondary" type="button" onClick={closeModal}>{t('Cancel')}</button>
@@ -108,6 +108,17 @@ export function Create(): ReactElement {
     if (!draft) return;
     setSelectedType(draft.type);
     setSourceMode(mode => draft.type === 'news' ? 'news' : mode === 'news' ? 'library' : mode);
+  }, [draft?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A draft that appears (for example after Generate) is brought into view, with the caption box focused.
+  const shownDraft = useRef<string | undefined>(draft?.id);
+  useEffect(() => {
+    if (!draft || shownDraft.current === draft.id) return;
+    shownDraft.current = draft.id;
+    const box = document.getElementById('caption');
+    if (!box) return;
+    box.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    box.focus({ preventScroll: true });
   }, [draft?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const types = postTypeList(state);
@@ -253,7 +264,7 @@ export function Create(): ReactElement {
         }}>{t('Delete draft')}</button></div>) });
   }
   function askSchedule() {
-    openModal({ title: t('Give this post its moment.'), description: t('Choose a time in {zone}. Your post will publish at the next schedule check after that time.', { zone: profile.timezone }),
+    openModal({ title: t('Give this post its moment.'), description: t('Choose a time in {zone}. Your post will publish at the next schedule check after that time.', { zone: zoneName(profile.timezone) }),
       body: <OneTimeForm onSchedule={when => { closeModal(); void command(draftCommand('schedule_draft', { scheduled_at: when.toISOString() }), t('Scheduling your post…'), t('Post scheduled')); }} /> });
   }
 

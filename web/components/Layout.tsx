@@ -3,7 +3,7 @@ import { Icon } from './icons.tsx';
 import { LanguagePicker } from './LanguagePicker.tsx';
 import { t, type Language } from '../i18n/i18n.ts';
 import { Brand } from './Shared.tsx';
-import { setDisplayZone } from '../lib/utils.ts';
+import { setDisplayZone, zoneName } from '../lib/utils.ts';
 import type { State } from '../../lib/state.ts';
 
 export const DEFAULT_TIMEZONE = 'Asia/Jerusalem';
@@ -93,7 +93,7 @@ export function Layout({ page, profile = { name: t('Your studio'), initials: ini
         {demo && <div className="demo-banner" inert={open}><span><strong>{t('A look around your future studio.')}</strong> {t('You’re using sample content.')}</span>
           <button data-action="logout" onClick={onLock}>{t('Open your studio')} <Icon name="arrow" /></button></div>}
         <main id="main-content" tabIndex={-1} inert={open}>{children}</main>
-        <footer className="workspace-footer" inert={open}><span>Alfred Studio</span><span><Icon name="clock" /> {t('Times shown in {zone} time unless specified', { zone: profile.timezone })}</span></footer>
+        <footer className="workspace-footer" inert={open}><span>Alfred Studio</span><span><Icon name="clock" /> {t('Times shown in {zone} unless specified', { zone: zoneName(profile.timezone) })}</span></footer>
       </div>
     </div>
   );

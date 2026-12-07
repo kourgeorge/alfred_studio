@@ -44,9 +44,9 @@ describe('one-time posts', () => {
     expect(container.querySelector('.facebook-header strong')?.textContent).toBe('Test Studio');
     fireEvent.click(container.querySelector('[data-action="schedule-draft"]')!);
     const modal = (studio.openModal as ReturnType<typeof vi.fn>).mock.calls[0]![0];
-    expect(modal.description).toContain('America/New_York');
+    expect(modal.description).toContain('Eastern');
     const view = render(<StudioContext.Provider value={studio}>{modal.body}</StudioContext.Provider>);
-    expect(view.container.querySelector('label[for="post-date"]')?.textContent).toContain('America/New_York');
+    expect(view.container.querySelector('label[for="post-date"]')?.textContent).toContain('Eastern');
     fireEvent.change(view.container.querySelector('#post-date')!, { target: { value: '2099-01-01T10:00' } });
     fireEvent.submit(view.container.querySelector('#one-time-form')!);
     const payload = (studio.command as ReturnType<typeof vi.fn>).mock.calls[0]![0];

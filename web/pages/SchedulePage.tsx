@@ -9,7 +9,7 @@ import { useTypeLabel } from '../components/useTypeLabel.ts';
 import { openScheduleModal } from '../components/ScheduleForm.tsx';
 import { networkNames, Badge, EmptyState, Heading, TargetIcons, TypeIcon } from '../components/Shared.tsx';
 import { useStudio } from '../lib/studio.ts';
-import { dayNames, formatDate, postTargets, scheduleRun } from '../lib/utils.ts';
+import { zoneName, dayNames, formatDate, postTargets, scheduleRun } from '../lib/utils.ts';
 
 function ScheduleCard({ schedule: s }: { schedule: Schedule }): ReactElement {
   const studio = useStudio();
@@ -31,7 +31,7 @@ function ScheduleCard({ schedule: s }: { schedule: Schedule }): ReactElement {
           <li className="chip post-type-name" dir="auto">{typeLabel(s.type, s.post_type_id)}</li>
           <li className="chip">{s.days.map(d => dayNames()[d]).join(', ')}</li>
           <li className="chip">{s.time}</li>
-          <li className="chip">{s.timezone}</li>
+          <li className="chip">{zoneName(s.timezone)}</li>
           <li className="chip">{s.mode === 'draft' ? t('Prepare a draft') : t('Publish automatically')}</li>
           {targets.includes('instagram') && <li className="chip">{targets.map(n => networkNames[n]).join(' + ')}</li>}
           {s.instructions && <li className="chip schedule-instructions-marker" title={s.instructions}>{t('Extra instructions')}</li>}

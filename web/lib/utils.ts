@@ -9,6 +9,13 @@ export const editable = (draft: Draft | undefined | null): boolean =>
 let displayZone = 'Asia/Jerusalem';
 /** The studio timezone every shown time uses. Set by Layout before the pages draw. */
 export const setDisplayZone = (zone: string): void => { displayZone = zone || 'Asia/Jerusalem'; };
+/** A friendly timezone name: "Israel time" for Jerusalem, otherwise the long name from Intl. */
+export function zoneName(zone: string): string {
+  if (zone === 'Asia/Jerusalem') return t('Israel time');
+  try {
+    return new Intl.DateTimeFormat(locale(), { timeZone: zone, timeZoneName: 'long' }).formatToParts(new Date()).find(p => p.type === 'timeZoneName')?.value ?? zone;
+  } catch { return zone; }
+}
 export const studioZone = (): string => displayZone;
 /** The clock time (HH:MM) of a moment in the studio timezone. */
 export const formatClock = (value: string | Date): string =>
