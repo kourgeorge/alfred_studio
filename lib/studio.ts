@@ -23,6 +23,7 @@ export const POST_TYPES = [...TYPES, 'news'] as const;
 export const PROMPT_TYPES = [...POST_TYPES, 'news_selection'] as const;
 export const CONNECTION_SETTINGS_ERROR = 'Save the Facebook page access token, the Facebook page ID and the OpenAI API key, '
   + 'then test the connection again.';
+const LINK_WAIT = 24 * 3600 * 1000;
 export const STATS_WINDOW = 30 * 24 * 3600 * 1000;
 export const STATS_EVERY = 3 * 3600 * 1000;
 export const IG_UNCERTAIN = ' Check Instagram before taking any further action. This post will not be retried automatically.';
@@ -34,7 +35,7 @@ export interface StudioStore {
 }
 
 /** What the studio uses from MediaService. Tests pass fakes. */
-export type StudioMedia = Pick<MediaService, 'config' | 'findFacebookPost' | 'prepare' | 'prepareUpload' | 'regenerateText' | 'prepareUploadText' | 'checkUpload'
+export type StudioMedia = Pick<MediaService, 'config' | 'findFacebookPost' | 'readFacebookPost' | 'readInstagramPost' | 'prepare' | 'prepareUpload' | 'regenerateText' | 'prepareUploadText' | 'checkUpload'
   | 'instagramCaption' | 'download' | 'publish' | 'videoStatus' | 'publishInstagram' | 'finishInstagram'
   | 'instagramStatus' | 'instagramStats' | 'removeMedia'>;
 
@@ -328,13 +329,66 @@ export class Studio {
     }
     // Include the receipt in the log even if the state API later fails.
     this.log(`Facebook receipt for draft ${draft.id}: ${JSON.stringify(result)}`);
-    const url = `https://www.facebook.com/${String(result.post_id || result.id)}`;
+    const id = String(result.id);
+    const isVideo = draft.type === 'video';
+    // Save the id first, then read the post back: only then is it confirmed and its real link known.
     await this.store.change((state: Json) => {
       const item = findDraft(state, draft.id);
-      Object.assign(item, { status: item.type === 'video' ? 'processing' : 'published', published_at: nowIso(this.clock()),
-        facebook_id: String(result.id), facebook_url: url, ...(item.type === 'video' ? { processing_since: nowIso(this.clock()) } : {}) });
+      Object.assign(item, { status: isVideo ? 'processing' : 'published', published_at: nowIso(this.clock()),
+        facebook_id: id, facebook_url: null, facebook_confirmed_at: null, facebook_link_pending: !isVideo,
+        ...(isVideo ? { processing_since: nowIso(this.clock()) } : {}) });
       markPosted(state, item);
     });
+    if (!isVideo) await this.confirmFacebookLink(draft.id);
+  }
+
+  /** Read one published Facebook post back and save its real link and time. A failed read-back leaves it pending. */
+  private async confirmFacebookLink(draftId: unknown): Promise<boolean> {
+    const { state } = await this.store.read();
+    const draft = findDraft(state, draftId);
+    try {
+      const read = await (await this.getMedia()).readFacebookPost(draft);
+      const created = parseIso(read.createdAt)?.date;
+      await this.store.change((current: Json) => {
+        const item = findDraft(current, draftId);
+        Object.assign(item, { facebook_url: read.url, facebook_confirmed_at: nowIso(this.clock()), facebook_link_pending: false,
+          ...(created ? { published_at: nowIso(created) } : {}) });
+      });
+      return true;
+    } catch (error) {
+      this.log(`Facebook read-back for draft ${draftId} is pending: ${safeError(error)}`);
+      return false;
+    }
+  }
+
+  /** Try again, for up to 24 hours, to read back posts that are live but whose real link is not saved yet. Never throws. */
+  async confirmPending(now: Date = this.clock()): Promise<void> {
+    try {
+      const { state } = await this.store.read();
+      for (const draft of state.drafts as Json[]) {
+        const since = parseIso(draft.published_at)?.date;
+        const expired = !since || +now - +since > LINK_WAIT;
+        if (draft.facebook_link_pending && draft.facebook_id && ['published', 'processing'].includes(draft.status)) {
+          if (expired) await this.store.change((s: Json) => { findDraft(s, draft.id).facebook_link_pending = false; });
+          else await this.confirmFacebookLink(draft.id);
+        }
+        const ig = draft.instagram;
+        if (ig?.link_pending && ig.id && ig.status === 'published') {
+          if (expired) { await this.store.change((s: Json) => { const i = findDraft(s, draft.id); if (i.instagram) i.instagram.link_pending = false; }); continue; }
+          try {
+            const read = await (await this.getMedia()).readInstagramPost(ig.id);
+            await this.store.change((s: Json) => {
+              const i = findDraft(s, draft.id);
+              if (i.instagram) Object.assign(i.instagram, { url: read.url, confirmed_at: nowIso(this.clock()), link_pending: false });
+            });
+          } catch (error) {
+            this.log(`Instagram read-back for draft ${draft.id} is pending: ${safeError(error)}`);
+          }
+        }
+      }
+    } catch (error) {
+      this.log(`Link confirmation skipped (${errorName(error)}).`);
+    }
   }
 
   private async uncertainFacebookDraft(draftId: unknown): Promise<Json> {
@@ -351,7 +405,7 @@ export class Studio {
       const item = findDraft(state, draft.id);
       if (item.status !== 'uncertain') throw new UserError('This post is not waiting for a Facebook check.');
       Object.assign(item, { status: item.type === 'video' ? 'processing' : 'published', published_at: nowIso(this.clock()),
-        facebook_id: found.id, facebook_url: found.url, error: null, error_detail: null,
+        facebook_id: found.id, facebook_url: found.url, facebook_confirmed_at: nowIso(this.clock()), facebook_link_pending: false, error: null, error_detail: null,
         ...(item.type === 'video' ? { processing_since: nowIso(this.clock()) } : {}) });
       markPosted(state, item);
     });
@@ -428,6 +482,8 @@ export class Studio {
     this.log(`Instagram result for draft ${draft.id}: ${result.status} ${result.id || ''}`);
     const record: Json = {};
     for (const key of ['status', 'container_id', 'id', 'url', 'error', 'reason']) record[key] = result[key] ?? null;
+    if (result.confirmed_at) record.confirmed_at = result.confirmed_at;
+    if (result.link_pending) record.link_pending = true;
     if (result.media_token) record.media_token = result.media_token;
     if (record.status === 'processing') record.processing_since = nowIso(this.clock());
     await this.store.change((state: Json) => {
@@ -564,12 +620,13 @@ export class Studio {
       const item = findDraft(current, draft.id);
       if (item.status !== 'processing') return;
       Object.assign(item, { processing_error: null, processing_checked_at: nowIso(this.clock()) });
-      if (published) item.status = 'published';
+      if (published) { item.status = 'published'; if (result.permalink_url) item.facebook_confirmed_at = nowIso(this.clock()); else item.facebook_link_pending = true; }
       else if (failed) Object.assign(item, { status: 'uncertain',
         error: 'Facebook reported a video processing error. Inspect the Facebook video before retrying.' });
       if (result.permalink_url) {
         const link: string = result.permalink_url;
         item.facebook_url = link.startsWith('https://www.facebook.com/') ? link : `https://www.facebook.com/${link.replace(/^\/+/, '')}`;
+        if (published) item.facebook_link_pending = false;
       }
     });
     return { state: published ? 'published' : failed ? 'error' : 'processing' };
@@ -624,11 +681,11 @@ export class Studio {
       const item = findDraft(state, draft.id);
       if (network === 'facebook') {
         if (item.status !== 'processing') throw new UserError('This video is no longer processing on Facebook.');
-        Object.assign(item, { status: 'published', processing_error: null, ...(url ? { facebook_url: url } : {}) });
+        Object.assign(item, { status: 'published', processing_error: null, facebook_link_pending: false, facebook_confirmed_at: nowIso(this.clock()), ...(url ? { facebook_url: url } : {}) });
       } else {
         if (item.instagram?.status !== 'processing') throw new UserError('This video is no longer processing on Instagram.');
         token = item.instagram.media_token ?? null;
-        Object.assign(item.instagram, { status: 'published', error: null, check_error: null, ...(url ? { url } : {}) });
+        Object.assign(item.instagram, { status: 'published', error: null, check_error: null, link_pending: false, confirmed_at: nowIso(this.clock()), ...(url ? { url } : {}) });
         delete item.instagram.media_token;
         if (!draftTargets(item).includes('facebook')) item.status = 'published';
       }
@@ -783,6 +840,7 @@ export class Studio {
       await this.store.change((state: Json) => captureMissed(state as any, this.clock()));
       await this.refreshVideos();
       await this.refreshInstagram();
+      await this.confirmPending();
       await this.refreshInstagramStats(true);
       return null;
     }
@@ -879,6 +937,7 @@ export class Studio {
     await this.store.change((s: Json) => captureMissed(s as any, now));
     await this.refreshVideos();
     await this.refreshInstagram();
+    await this.confirmPending(now);
     await this.refreshInstagramStats(false, now);
     const { state } = await this.store.read();
     for (const item of state.drafts as Json[]) {
@@ -1075,7 +1134,7 @@ export interface MediaDeps {
   google: (config: StudioConfig) => GoogleApi;
   facebook: Pick<typeof facebook, 'postLinkToPage' | 'postPhotoToPage' | 'postVideoToPage'>;
   instagram: Pick<typeof instagram, 'createPhotoContainer' | 'createReelFromBytes' | 'createReelContainer'
-    | 'containerStatus' | 'publishContainer' | 'permalink' | 'prepareJpeg' | 'mediaStats'>;
+    | 'containerStatus' | 'publishContainer' | 'permalink' | 'mediaInfo' | 'prepareJpeg' | 'mediaStats'>;
   text: {
     imageText: typeof content.imageText; videoText: typeof content.videoText;
     uploadText: typeof content.uploadText; questionText: (config: StudioConfig, question: any, prompt?: string | null) => Promise<string>;
@@ -1249,6 +1308,31 @@ export class MediaService {
     return { id: String(hit.id), url };
   }
 
+  /** Read a published post back from Facebook. Throws when Facebook does not answer or the post is not live. */
+  async readFacebookPost(draft: Json): Promise<{ url: string; createdAt: string | null }> {
+    const c = this.config;
+    const id = String(draft.facebook_id);
+    const video = draft.type === 'video';
+    const fields = video ? 'id,permalink_url,status' : 'id,permalink_url,is_published,created_time';
+    const response = await this.deps.fetch(`https://graph.facebook.com/${c.fbGraphVersion}/${id}?fields=${fields}`, {
+      headers: { Authorization: `Bearer ${c.fbPageAccessToken}` }, signal: AbortSignal.timeout(30000) });
+    if (!response.ok) throw new WorkflowError(`Facebook read-back failed (${response.status}).`, response.status);
+    const body = (await response.json()) as Json;
+    if (!video && body.is_published === false) throw new WorkflowError('Facebook says the post is not published yet.');
+    if (video && body.status?.publishing_phase?.publish_status !== 'published') throw new WorkflowError('Facebook says the video is not published yet.');
+    const link = typeof body.permalink_url === 'string' ? body.permalink_url : '';
+    if (!link) throw new WorkflowError('Facebook did not give a link for the post.');
+    const url = link.startsWith('https://') ? link : `https://www.facebook.com/${link.replace(/^\/+/, '')}`;
+    return { url, createdAt: typeof body.created_time === 'string' ? body.created_time : null };
+  }
+
+  /** Read an Instagram post back: its real link and time. Throws when it cannot. */
+  async readInstagramPost(mediaId: string): Promise<{ url: string; createdAt: string | null }> {
+    const info = await this.deps.instagram.mediaInfo(this.config, mediaId);
+    if (!info.permalink?.startsWith('https://www.instagram.com/')) throw new WorkflowError('Instagram did not give a link for the post.');
+    return { url: info.permalink, createdAt: info.timestamp };
+  }
+
   async videoStatus(videoId: string): Promise<Json> {
     const c = this.config;
     const response = await this.deps.fetch(`https://graph.facebook.com/${c.fbGraphVersion}/${videoId}?fields=id,permalink_url,status`, {
@@ -1329,9 +1413,13 @@ export class MediaService {
     } catch (error) {
       throw new InstagramUncertain(error instanceof Error ? error.message : String(error));
     }
-    let link: string | null;
-    try { link = await this.deps.instagram.permalink(this.config, mediaId); } catch { link = null; } // The post is live; only its link is missing.
-    return { id: mediaId, url: link?.startsWith('https://www.instagram.com/') ? link : null };
+    // The post is live; if it cannot be read back yet, the studio keeps asking for a day (link pending).
+    try {
+      const read = await this.readInstagramPost(mediaId);
+      return { id: mediaId, url: read.url, confirmed_at: new Date().toISOString(), link_pending: false };
+    } catch {
+      return { id: mediaId, url: null, confirmed_at: null, link_pending: true };
+    }
   }
 
   instagramStatus(containerId: string): Promise<string> {

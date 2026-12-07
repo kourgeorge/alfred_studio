@@ -103,6 +103,14 @@ export async function permalink(c: GraphConfig, mediaId: string, fetchFn: FetchF
   return ((await check(response, 'permalink')).permalink as string | undefined) ?? null;
 }
 
+/** Read a published post back: its id, public link and publish time. */
+export async function mediaInfo(c: GraphConfig, mediaId: string, fetchFn: FetchFn = fetch): Promise<{ id: string; permalink: string | null; timestamp: string | null }> {
+  const response = await get(fetchFn, `${base(c)}/${mediaId}`, { fields: 'id,permalink,timestamp', access_token: c.fbPageAccessToken });
+  const body = await check(response, 'media read-back');
+  if (!body.id) throw new WorkflowError('Instagram read-back returned no post.');
+  return { id: String(body.id), permalink: (body.permalink as string | undefined) ?? null, timestamp: (body.timestamp as string | undefined) ?? null };
+}
+
 /** Make a photo Instagram accepts: JPEG, shape between 4:5 and 1.91:1 (padded with white, never cropped), under 8 MB. */
 export async function prepareJpeg(input: Uint8Array): Promise<Buffer> {
   let flat: { data: Buffer; info: { width: number; height: number } };

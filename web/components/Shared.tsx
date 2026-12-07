@@ -142,13 +142,37 @@ export function InstagramStats({ draft }: { draft: Draft }): ReactElement | null
   );
 }
 
+/** Live on each network (with the time and an "Open post" link), or "Published, confirming…" while the post is still being read back. */
+export function LiveStatus({ draft }: { draft: Draft }): ReactElement | null {
+  const rows: ReactElement[] = [];
+  const row = (network: Network, at: string | null | undefined, url: string | null | undefined): void => {
+    const href = sourceUrl(url);
+    rows.push(<li key={network} className="live-status live" data-live={network}>
+      <NetworkIcon network={network} /> <strong>{t(network === 'facebook' ? 'Live on Facebook ✓' : 'Live on Instagram ✓')}</strong>
+      {at && <span> ({formatDate(at)})</span>}
+      {href && <>{' '}<a className="text-link" href={href} target="_blank" rel="noopener noreferrer">{t('Open post')} <Icon name="external" /></a></>}</li>);
+  };
+  const pending = (network: Network): void => {
+    rows.push(<li key={network} className="live-status pending" data-pending={network}>
+      <NetworkIcon network={network} /> <Icon name="clock" /> <span>{t('Published, confirming…')}</span></li>);
+  };
+  if (draft.facebook_confirmed_at) row('facebook', draft.published_at, draft.facebook_url);
+  else if (draft.facebook_link_pending && ['published', 'processing'].includes(draft.status)) pending('facebook');
+  const ig = draft.instagram;
+  if (ig?.status === 'published') {
+    if (ig.confirmed_at) row('instagram', ig.confirmed_at, ig.url);
+    else if (ig.link_pending) pending('instagram');
+  }
+  return rows.length ? <ul className="live-statuses" aria-label={t('Live status')}>{rows}</ul> : null;
+}
+
 export const FacebookLink = ({ draft, className = 'text-link' }: { draft: Draft; className?: string }): ReactElement | null =>
-  sourceUrl(draft.facebook_url) ? (
+  sourceUrl(draft.facebook_url) && !draft.facebook_confirmed_at ? (
     <a className={className} href={sourceUrl(draft.facebook_url)} target="_blank" rel="noopener noreferrer">{t('View on Facebook')} <Icon name="external" /></a>
   ) : null;
 
 export const InstagramLink = ({ draft, className = 'text-link' }: { draft: Draft; className?: string }): ReactElement | null =>
-  sourceUrl(draft.instagram?.url) ? (
+  sourceUrl(draft.instagram?.url) && !draft.instagram?.confirmed_at ? (
     <a className={className} href={sourceUrl(draft.instagram?.url)} target="_blank" rel="noopener noreferrer">{t('View on Instagram')} <Icon name="external" /></a>
   ) : null;
 

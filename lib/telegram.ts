@@ -993,24 +993,24 @@ export async function connectTelegram(origin: string, deps: SettingsDeps): Promi
 
 const MESSAGES: Record<string, Record<string, string>> = {
   en: { draft: 'Saved as a draft in Alfred Studio.', scheduled: 'Scheduled for {time}.',
-    published: 'Published on Facebook: {url}', processing: 'Sent to Facebook. The video is still processing: {url}',
+    published: 'Published on Facebook: {url}', pending: 'Published on Facebook. Confirming the link…', processing: 'Sent to Facebook. The video is still processing: {url}',
     unscheduled: 'Unscheduled. The post is back in your drafts.', failed: 'That did not work: {error}',
     deleted: 'The post was deleted.', saved_schedule: 'The schedule "{name}" was saved.',
     paused: 'The schedule "{name}" is paused.', resumed: 'The schedule "{name}" is on again.',
     deleted_schedule: 'The schedule was deleted.', ran_due: 'The schedule check finished.',
     missing: 'The post could not be found. Check Alfred Studio.',
-    ig_published: 'Published on Instagram: {url}', ig_processing: 'Sent to Instagram. The video is still processing.',
+    ig_published: 'Published on Instagram: {url}', ig_pending: 'Published on Instagram. Confirming the link…', ig_processing: 'Sent to Instagram. The video is still processing.',
     ig_link: 'Skipped on Instagram (link post).',
     ig_unconfirmed: 'Not sent to Instagram, because Facebook did not confirm the post.',
     ig_failed: 'Instagram did not work: {error}' },
   he: { draft: 'נשמר כטיוטה ב-Alfred Studio.', scheduled: 'תוזמן ל-{time}.',
-    published: 'פורסם בפייסבוק: {url}', processing: 'נשלח לפייסבוק. הסרטון עדיין בעיבוד: {url}',
+    published: 'פורסם בפייסבוק: {url}', pending: 'פורסם בפייסבוק. מאשרים את הקישור…', processing: 'נשלח לפייסבוק. הסרטון עדיין בעיבוד: {url}',
     unscheduled: 'התזמון בוטל. הפוסט חזר לטיוטות.', failed: 'זה לא הצליח: {error}',
     deleted: 'הפוסט נמחק.', saved_schedule: 'התזמון "{name}" נשמר.',
     paused: 'התזמון "{name}" הושהה.', resumed: 'התזמון "{name}" פועל שוב.',
     deleted_schedule: 'התזמון נמחק.', ran_due: 'בדיקת התזמונים הסתיימה.',
     missing: 'הפוסט לא נמצא. בדקו ב-Alfred Studio.',
-    ig_published: 'פורסם באינסטגרם: {url}', ig_processing: 'נשלח לאינסטגרם. הסרטון עדיין בעיבוד.',
+    ig_published: 'פורסם באינסטגרם: {url}', ig_pending: 'פורסם באינסטגרם. מאשרים את הקישור…', ig_processing: 'נשלח לאינסטגרם. הסרטון עדיין בעיבוד.',
     ig_link: 'דילגנו על אינסטגרם (פוסט עם קישור).',
     ig_unconfirmed: 'לא נשלח לאינסטגרם, כי פייסבוק לא אישר את הפוסט.',
     ig_failed: 'אינסטגרם לא הצליח: {error}' },
@@ -1025,6 +1025,7 @@ function instagramLine(text: Text, draft: Json): string | null {
   const record = draft.instagram;
   if (!record || typeof record !== 'object' || Array.isArray(record)) return null;
   const status = record.status;
+  if (status === 'published' && !record.url && record.link_pending) return text.ig_pending ?? null;
   if (status === 'published') return fill(text.ig_published, { url: record.url || '' });
   if (status === 'processing' || status === 'publishing') return text.ig_processing ?? null;
   if (status === 'skipped') return (record.reason === 'link' ? text.ig_link : text.ig_unconfirmed) ?? null;
@@ -1059,7 +1060,8 @@ export function message(command: Json, state: Json, error?: string | null): stri
   if (!draft) return text.missing ?? '';
   if (draft.status === 'published' || draft.status === 'processing') {
     // One line per network: Facebook first, then Instagram.
-    const lines = draft.facebook_url ? [fill(text[draft.status], { url: draft.facebook_url })] : [];
+    const lines = draft.facebook_url ? [fill(text[draft.status], { url: draft.facebook_url })]
+      : draft.facebook_link_pending ? [text.pending ?? ''] : [];
     lines.push(instagramLine(text, draft) ?? '');
     return lines.filter(Boolean).join('\n') || fill(text[draft.status], { url: '' });
   }

@@ -26,6 +26,8 @@ export interface InstagramResult {
   container_id?: string | null;
   id?: string | null;
   url?: string | null;
+  confirmed_at?: IsoTime | null;
+  link_pending?: boolean;
   error?: string | null;
   reason?: string | null;
   media_token?: string | null;
@@ -80,6 +82,8 @@ export interface Draft {
   published_at?: IsoTime | null;
   facebook_id?: string | null;
   facebook_url?: string | null;
+  facebook_confirmed_at?: IsoTime | null;
+  facebook_link_pending?: boolean;
   missed_run_id?: string | null;
   instagram?: InstagramResult;
 }

@@ -48,6 +48,7 @@ class FakeInstagram {
     if (this.failPublish) throw this.failPublish;
     return `ig-${id}`;
   }
+  async mediaInfo(_c: unknown, id: string) { return { id, permalink: `https://www.instagram.com/p/${id}/`, timestamp: '2030-01-07T09:00:01+0000' }; }
   async permalink(_c: unknown, id: string) { return `https://www.instagram.com/p/${id}/`; }
   async prepareJpeg(data: Uint8Array) { return Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.from('jpeg'), data.subarray(0, 10)]); }
   async mediaStats() { return { like_count: 1 }; }
@@ -72,7 +73,12 @@ beforeEach(async () => {
   fbCalls = [];
   fbFail = false;
   fbError = null;
-  pageFetch = async () => { throw new Error('no network in tests'); };
+  // The Graph read-back of a post answers with its real link, which is not the one built from the id.
+  pageFetch = async (url: string) => {
+    if (url.includes('fields=id,permalink_url,is_published,created_time'))
+      return new Response(JSON.stringify({ id: 'fb-1', permalink_url: 'https://www.facebook.com/page/posts/real-1', is_published: true, created_time: '2030-01-07T09:00:02+0000' }), { status: 200 });
+    throw new Error('no network in tests');
+  };
   gateway = 'https://gateway.example';
   now = utc(2030, 1, 7, 9, 0);
   const post = (name: string) => async (_c: unknown, _data: unknown, message: string) => {
@@ -125,7 +131,7 @@ describe('publishing to the chosen networks', () => {
     expect(ig.calls).toEqual([]);
     expect(item.instagram).toBeUndefined();
     expect(item.targets).toBeUndefined();
-    expect([item.status, item.facebook_id, item.facebook_url]).toEqual(['published', 'fb-1', 'https://www.facebook.com/page_fb-1']);
+    expect([item.status, item.facebook_id, item.facebook_url]).toEqual(['published', 'fb-1', 'https://www.facebook.com/page/posts/real-1']);
   });
 
   it('both targets: a photo goes to each network, Instagram by a temporary link', async () => {
@@ -135,7 +141,8 @@ describe('publishing to the chosen networks', () => {
     expect(item.status).toBe('published');
     expect(item.facebook_id).toBe('fb-1');
     expect(item.instagram).toEqual({ status: 'published', container_id: 'c-photo', id: 'ig-c-photo',
-      url: 'https://www.instagram.com/p/ig-c-photo/', error: null, reason: null });
+      url: 'https://www.instagram.com/p/ig-c-photo/', error: null, reason: null,
+      confirmed_at: expect.any(String) });
     expect(ig.calls[0]![1]).toMatch(/^https:\/\/gateway\.example\/media\/[0-9a-f]{32}\.jpg$/);
     expect(store.staged()).toEqual([]); // The public copy is removed after publishing.
     expect(store.state.posted.image).toEqual([`upload:${UPLOAD_ID}`]);

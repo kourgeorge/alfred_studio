@@ -3,7 +3,7 @@ import { INSTAGRAM_STATS_DAYS, type Draft } from '../../lib/state.ts';
 import { Icon } from '../components/icons.tsx';
 import { locale, t } from '../i18n/i18n.ts';
 import { PauseBanner } from '../components/PauseAll.tsx';
-import { Badge, EmptyState, FacebookLink, Heading, InstagramLink, InstagramResult, NetworkBadges, TargetIcons, TypeIcon } from '../components/Shared.tsx';
+import { Badge, EmptyState, FacebookLink, Heading, InstagramLink, InstagramResult, LiveStatus, NetworkBadges, TargetIcons, TypeIcon } from '../components/Shared.tsx';
 import { WeeklyCalendar } from '../components/WeeklyCalendar.tsx';
 import { DraftRow } from '../components/DraftRow.tsx';
 import { useTypeLabel } from '../components/useTypeLabel.ts';
@@ -69,7 +69,7 @@ function RecentPosts(): ReactElement | null {
         <div className="recent-post" data-post-id={d.id} key={d.id}><TypeIcon type={d.type} />
           <div className="recent-post-main"><strong dir="auto">{d.source.name}</strong>
             <span>{typeName(d.type)} <b>·</b> {formatDate(d.published_at || d.created_at)}</span>
-            {NetworkBadges({ draft: d }) ?? <Badge status={d.status} draft={d} />}<InstagramResult draft={d} />
+            {NetworkBadges({ draft: d }) ?? <Badge status={d.status} draft={d} />}<LiveStatus draft={d} /><InstagramResult draft={d} />
             <div className="recent-links"><FacebookLink draft={d} /><InstagramLink draft={d} /></div></div>
         </div>))}
     </section>

@@ -156,6 +156,8 @@ function pendingAlerts(state: Json, now: Date, env: Env): Pending[] {
       // Wait for Instagram to finish when the post also goes there, so the note has both links once.
       const targets: string[] = draft.targets ?? [];
       if (targets.includes('instagram') && (!ig || ig.status === 'processing' || ig.status === 'skipped')) continue;
+      // Still reading the post back from Facebook or Instagram: wait, so the note has the real links, once.
+      if (draft.facebook_link_pending || (ig?.status === 'published' && ig.link_pending)) continue;
       const fb = oneLine(draft.facebook_url, 300);
       const igUrl = ig?.status === 'published' ? oneLine(ig.url, 300) : '';
       found.push({ key: `published:${draft.id}:${draft.attempt_id ?? ''}`, kind: 'post_published',

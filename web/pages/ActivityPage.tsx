@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactElement } from 'react';
 import { activityItems, filterActivity, type ActivityItem } from '../lib/activity.ts';
 import { Icon } from '../components/icons.tsx';
 import { sourceMessage, t } from '../i18n/i18n.ts';
-import { Badge, EmptyState, FacebookLink, Heading, InstagramLink, InstagramResult, InstagramStats, MediaPreview, NetworkBadges, TypeIcon } from '../components/Shared.tsx';
+import { Badge, EmptyState, FacebookLink, Heading, InstagramLink, InstagramResult, InstagramStats, LiveStatus, MediaPreview, NetworkBadges, TypeIcon } from '../components/Shared.tsx';
 import { useStudio } from '../lib/studio.ts';
 import { explainError } from '../lib/errors.ts';
 import { editable, formatDate, typeName } from '../lib/utils.ts';
@@ -39,7 +39,7 @@ function ActivityCard({ item }: { item: ActivityItem }): ReactElement {
           <div className="activity-main"><strong dir="auto">{d.source.name}</strong><span>{typeName(d.type)} · {formatDate(item.date)}</span></div>
           <Badge status={item.status} draft={d} /></header>
         {d.error && <p className="activity-error">{explainError(new Error(d.error)).message}</p>}
-        <NetworkBadges draft={d} /><InstagramResult draft={d} /><InstagramStats draft={d} />
+        <NetworkBadges draft={d} /><LiveStatus draft={d} /><InstagramResult draft={d} /><InstagramStats draft={d} />
         <div className="activity-post-content"><div className="activity-media"><MediaPreview draft={d} /></div><p className="activity-caption" dir="auto">{d.text}</p></div>
         <footer className="activity-post-actions">
           <button className="text-link" data-action="open-draft" onClick={() => openDraft(d.id)}><Icon name={editable(d) ? 'edit' : 'chevron'} /> {editable(d) ? t('Review post') : t('Open full post')}</button>

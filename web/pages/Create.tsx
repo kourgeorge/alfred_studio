@@ -5,7 +5,7 @@ import { fileDetails, uploadFile, uploadedMedia, type FileDetails, type UploadMa
 import { Icon } from '../components/icons.tsx';
 import { number, sourceMessage, t } from '../i18n/i18n.ts';
 import { postTypeLabel, postTypeList, resolvePostType, resolveSource, sourceList } from '../lib/postTypes.ts';
-import { Badge, EmptyState, FacebookLink, Heading, InstagramLink, InstagramResult, MediaPreview, NetworkBadges, NetworkIcon, ProcessingActions, TypeIcon, networkNames } from '../components/Shared.tsx';
+import { Badge, EmptyState, FacebookLink, Heading, InstagramLink, InstagramResult, LiveStatus, MediaPreview, NetworkBadges, NetworkIcon, ProcessingActions, TypeIcon, networkNames } from '../components/Shared.tsx';
 import { NetworkChoices } from '../components/NetworkChoices.tsx';
 import { studioProfile } from '../components/Layout.tsx';
 import { SourceSelect } from '../components/ScheduleForm.tsx';
@@ -366,7 +366,7 @@ export function Create(): ReactElement {
                 <p id="instagram-limit-separate" className="form-error" role="status">{igText.length > INSTAGRAM_CAPTION_LIMIT ? t(TOO_LONG) : ''}</p>
               </>))}
           {canEdit && <NetworkChoices targets={targets} idPrefix="target" disabled={dis} news={draft.type === 'news'} onChange={value => change({ targets: value, revision: edit?.revision ?? draft.revision })} />}
-          <NetworkBadges draft={draft} /><InstagramResult draft={draft} />
+          <NetworkBadges draft={draft} /><LiveStatus draft={draft} /><InstagramResult draft={draft} />
           {draft.caption_style && draft.caption_style !== 'default' && Object.hasOwn(styles, draft.caption_style) && <p className="field-hint draft-style">{t('Generated style: {style}', { style: t(styles[draft.caption_style]!.label) })}</p>}
           {draft.type === 'news' && (
             <div className="news-source"><strong>{t('News source')}</strong><a href={newsUrl(draft.source.url)} target="_blank" rel="noopener noreferrer">{draft.source.publisher} <Icon name="external" /></a>

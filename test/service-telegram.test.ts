@@ -17,6 +17,8 @@ let data: Buffer;
 let facebookCalls: [Json, Uint8Array, string][];
 let now: Date;
 
+const readBack = async () => new Response(JSON.stringify({ id: '1_2', permalink_url: 'https://www.facebook.com/1_2', is_published: true }), { status: 200 });
+
 beforeEach(async () => {
   data = await sharp({ create: { width: 64, height: 48, channels: 3, background: { r: 10, g: 120, b: 200 } } }).png().toBuffer();
   store = new MemoryStore();
@@ -31,6 +33,7 @@ beforeEach(async () => {
     facebook: { postPhotoToPage: async (c: Json, bytes: Uint8Array, text: string) => { facebookCalls.push([c, bytes, text]); return { id: '1_2' }; } } as any,
     text: { uploadText: async () => { throw new Error('The AI must not be called'); } } as any,
     gatewayUrl: () => 'https://gateway.example',
+    fetch: readBack as any,
   });
   app = new Studio(store, () => media as StudioMedia, { clock: () => now, log: () => {} });
 });
@@ -125,7 +128,7 @@ describe('messages for the chat', () => {
   it('report the Instagram result after a real publish', async () => {
     await app.command(command({ id: 'telegram-both-0001', targets: ['facebook', 'instagram'] }));
     const media = new MediaService({ fbGraphVersion: 'v', fbPageAccessToken: 't', fbPageId: 'p', igUserId: 'i' } as any, store, {
-      facebook: { postPhotoToPage: async () => ({ id: '1_2' }) } as any });
+      facebook: { postPhotoToPage: async () => ({ id: '1_2' }) } as any, fetch: readBack as any });
     media.publishInstagram = async () => ({ status: 'published', id: '9', url: 'https://www.instagram.com/p/xyz/' });
     const studio = new Studio(store, () => media as StudioMedia, { clock: () => now, log: () => {} });
     await studio.command({ id: 'telegram-both-0002', action: 'publish', draft_id: 'telegram-both-0001', revision: 1 });
