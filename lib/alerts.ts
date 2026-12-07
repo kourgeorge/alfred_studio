@@ -142,6 +142,7 @@ function pendingAlerts(state: Json, now: Date, env: Env): Pending[] {
   const found: Pending[] = [];
   const studio = studioLink(env);
   for (const draft of (state.drafts ?? []) as Json[]) {
+    if (draft.status === 'discarded') continue; // The owner removed it: no more alerts.
     const caption = oneLine(draft.text, 200);
     const image = oneLine(draft.source?.name, 100);
     const post = (lang: Lang) => [caption && CAPTION + (lang === 'he' ? `פוסט: ${caption}` : `Post: ${caption}`),

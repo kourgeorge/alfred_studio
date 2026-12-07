@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactElement, type ReactNode } from 'react';
-import { networkStates, partialSummary, retryableNetworks, type Draft, type Network, type NetworkStateName } from '../../lib/state.ts';
+import { canDiscard, networkStates, partialSummary, retryableNetworks, type Draft, type Network, type NetworkStateName } from '../../lib/state.ts';
 import { loadPreview } from '../api.ts';
 import { Icon } from './icons.tsx';
 import { locale, number, sourceMessage, t } from '../i18n/i18n.ts';
@@ -42,7 +42,7 @@ export function statusLabel(status: string, draft: Draft | null = null): string 
     draft: t('Draft'), scheduled: t('Scheduled'), preparing: t('Preparing'), publishing: t('Publishing'),
     processing: t('Processing'), published: t('Published'), failed: t('Needs attention'),
     uncertain: draft && !postTargets(draft).includes('facebook') ? t('Check Instagram') : t('Check Facebook'),
-    deleted: t('Deleted'), running: t('In progress'), complete: t('Complete'), waiting: t('Waiting for the next check'),
+    deleted: t('Deleted'), discarded: t('Discarded'), running: t('In progress'), complete: t('Complete'), waiting: t('Waiting for the next check'),
     overdue: t('Overdue'), missed: t('Missed'),
   };
   return labels[status] || status;
@@ -112,7 +112,7 @@ const stateClass: Record<NetworkStateName, string> = { waiting: 'preparing', pos
 /** One status chip per network (Waiting, Posting, Processing, Live with link, Failed with reason, Not confirmed, Skipped), once a post that involves Instagram has been sent. */
 export function NetworkBadges({ draft }: { draft: Draft }): ReactElement | null {
   const targets = postTargets(draft);
-  if (['draft', 'scheduled', 'deleted'].includes(draft.status) || (!targets.includes('instagram') && !draft.instagram)) return null;
+  if (['draft', 'scheduled', 'deleted', 'discarded'].includes(draft.status) || (!targets.includes('instagram') && !draft.instagram)) return null;
   const labels: Record<NetworkStateName, string> = { waiting: t('Waiting'), posting: t('Posting'), processing: t('Processing'),
     live: t('Live ✓'), failed: t('Failed'), not_confirmed: t('Not confirmed'), skipped: t('Skipped') };
   const rows = networkStates(draft);
@@ -130,6 +130,41 @@ export function NetworkBadges({ draft }: { draft: Draft }): ReactElement | null 
     {part && <span className="network-summary" data-summary="partial">{t('Partly published')}: {rows.map(r => `${networkNames[r.network]} ${labels[r.state].toLowerCase()}`).join(', ')}</span>}
     </div>
   );
+}
+
+/** "Discard": removes a post that needs attention from the studio, after a plain-words confirmation. Nothing on Facebook or Instagram is touched. */
+export function DiscardButton({ draft, className = 'btn secondary' }: { draft: Draft; className?: string }): ReactElement | null {
+  const { command, openModal, closeModal, selectDraft, blocked } = useStudio();
+  if (!canDiscard(draft)) return null;
+  const links = ([['Facebook', sourceUrl(draft.facebook_url)], ['Instagram', sourceUrl(draft.instagram?.url)]] as [string, string][]).filter(([, url]) => url);
+  const mayBeLive = ['uncertain', 'processing', 'published'].includes(draft.status) || Boolean(draft.facebook_id) || Boolean(draft.instagram?.id) || draft.instagram?.status === 'processing';
+  const ask = (): void => {
+    openModal({ title: t('Discard this post?'),
+      description: t('This only removes it from the studio. It does not delete anything already on Facebook or Instagram.'), body: (
+        <>
+          {mayBeLive && <p className="form-error" role="alert" data-role="discard-live">{t('This post may already be live. Check your Facebook page and Instagram account before you discard it.')}</p>}
+          {links.length > 0 && <ul className="discard-links">{links.map(([name, url]) => (
+            <li key={name}><a className="text-link" href={url} target="_blank" rel="noopener noreferrer">{t('Open on {network}', { network: name })} <Icon name="external" /></a></li>))}</ul>}
+          <div className="modal-actions"><button className="btn secondary" onClick={closeModal}>{t('Keep it')}</button>
+            <button className="btn danger-solid" data-action="confirm-discard" onClick={() => {
+              closeModal(); selectDraft(null);
+              void command({ action: 'discard_draft', draft_id: draft.id }, t('Discarding the post…'), t('Post discarded'));
+            }}>{t('Discard')}</button></div>
+        </>) });
+  };
+  return <button type="button" className={className} data-action="discard-draft" data-id={draft.id} disabled={blocked} onClick={ask}><Icon name="trash" /> {t('Discard')}</button>;
+}
+
+/** "Discard" for a missed or failed scheduled run that has no post. */
+export function DiscardMissedButton({ missedId }: { missedId: string }): ReactElement {
+  const { command, openModal, closeModal, blocked } = useStudio();
+  const ask = (): void => openModal({ title: t('Discard this run?'),
+    description: t('This only removes it from the studio. It does not delete anything already on Facebook or Instagram.'), body: (
+      <div className="modal-actions"><button className="btn secondary" onClick={closeModal}>{t('Keep it')}</button>
+        <button className="btn danger-solid" data-action="confirm-discard" onClick={() => {
+          closeModal(); void command({ action: 'discard_missed', missed_id: missedId }, t('Discarding the run…'), t('Run discarded'));
+        }}>{t('Discard')}</button></div>) });
+  return <button type="button" className="btn secondary" data-action="discard-missed" disabled={blocked} onClick={ask}><Icon name="trash" /> {t('Discard')}</button>;
 }
 
 /** "Retry Instagram only" / "Retry Facebook only": shown when one network is live and the other is not. */

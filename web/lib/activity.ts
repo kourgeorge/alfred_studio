@@ -50,10 +50,11 @@ export function activityItems(
       scheduled_at: inZone(op.slot.replace('@', 'T'), s.timezone).toISOString() });
   }
   for (const run of missed.values()) {
+    if (run.status === 'discarded') { recovered.add(`${run.schedule_id}:${run.slot}`); continue; }
     const draft = drafts.get(run.draft_id || run.id || '');
     if (draft) {
       recovered.add(`${run.schedule_id}:${run.slot}`);
-      if (draft.status === 'deleted') continue;
+      if (['deleted', 'discarded'].includes(draft.status)) continue;
       records.set(`post:${draft.id}`, postItem(draft));
     } else {
       records.set(`schedule:${run.schedule_id}:${run.slot}`, { kind: 'task', id: `missed:${run.schedule_id}:${run.slot}`,
@@ -62,7 +63,7 @@ export function activityItems(
     }
   }
   for (const draft of state.drafts) {
-    if (draft.status === 'deleted') continue;
+    if (['deleted', 'discarded'].includes(draft.status)) continue;
     if (draft.status === 'draft') {
       if (!records.has(`post:${draft.id}`)) records.set(`post:${draft.id}`, { ...postItem(draft), attention: false, plainDraft: true });
       continue;
@@ -70,7 +71,7 @@ export function activityItems(
     records.set(`post:${draft.id}`, postItem(draft));
   }
   for (const schedule of state.schedules.filter(s => s.enabled)) {
-    const run = scheduleRun(schedule, state.drafts, now);
+    const run = scheduleRun(schedule, state.drafts, now, state.missed_runs);
     const pending = Boolean(run && ['waiting', 'overdue', 'missed'].includes(run.status) && !recovered.has(`${schedule.id}:${run.slot}`));
     const date = pending ? run!.date : nextOccurrence(schedule, now);
     const key = pending ? `schedule:${schedule.id}:${run!.slot}` : `next:${schedule.id}`;

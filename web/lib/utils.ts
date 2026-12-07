@@ -1,4 +1,4 @@
-import type { Draft, Network, Schedule, State } from '../../lib/state.ts';
+import type { Draft, MissedRun, Network, Schedule, State } from '../../lib/state.ts';
 import { locale, t } from '../i18n/i18n.ts';
 
 export const dayNames = (): string[] => ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => t(day));
@@ -74,7 +74,8 @@ export function latestOccurrence(schedule: Schedule, now: Date = new Date()): { 
 
 export interface ScheduleRun { date: Date; slot: string; status: string; error?: string | null }
 
-export function scheduleRun(schedule: Schedule, drafts: Draft[] = [], now: Date = new Date()): ScheduleRun | null {
+export function scheduleRun(schedule: Schedule, drafts: Draft[] = [], now: Date = new Date(),
+  missedRuns: Pick<MissedRun, 'schedule_id' | 'slot' | 'status'>[] = []): ScheduleRun | null {
   const latest = latestOccurrence(schedule, now);
   if (!latest) return null;
   if (latest.slot <= (schedule.last_slot || '')) {
@@ -83,6 +84,7 @@ export function scheduleRun(schedule: Schedule, drafts: Draft[] = [], now: Date 
       status: draft?.status === 'draft' && schedule.last_error ? 'failed' : draft?.status || schedule.last_status || 'running',
       error: draft?.error || schedule.last_error };
   }
+  if (missedRuns.some(r => r.schedule_id === schedule.id && r.slot === latest.slot && r.status === 'discarded')) return { ...latest, status: 'discarded' };
   const age = now.getTime() - latest.date.getTime();
   return { ...latest, status: age > 24 * 3600000 ? 'missed' : age > 5 * 60000 ? 'overdue' : 'waiting' };
 }

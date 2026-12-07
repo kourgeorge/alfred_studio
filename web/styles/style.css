@@ -3966,6 +3966,20 @@ and the Source pickers. */
 .drafts-panel {
   margin-bottom: 22px;
 }
+.attention-item {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  margin-bottom: 10px;
+}
+.attention-item > .draft-row {
+  width: 100%;
+}
+.discard-links {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+}
 .format-picker.single {
   grid-template-columns: 1fr;
 }

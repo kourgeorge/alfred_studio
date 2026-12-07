@@ -68,7 +68,7 @@ export function splitPreviews(state: State): Record<string, Buffer> {
       } else {
         draft.preview = null; // Unusable image: drop it rather than bloat state.json.
       }
-    } else if (draft.has_preview && !draft.preview && draft.status === 'deleted') {
+    } else if (draft.has_preview && !draft.preview && ['deleted', 'discarded'].includes(draft.status)) {
       draft.has_preview = false;
     }
   }

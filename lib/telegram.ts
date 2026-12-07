@@ -8,7 +8,7 @@
 // that are allowed, in private chats.
 import { createHash, randomUUID, createDecipheriv } from 'node:crypto';
 import { UPLOAD_CHUNK, parseJson, uploadManifest, HttpError } from './auth.ts';
-import { validateCommand } from './state.ts';
+import { canDiscard, validateCommand } from './state.ts';
 import { type Env } from './secrets.ts';
 import { ACCURACY, CAPTION_STYLES, openaiBaseUrl } from './openai.ts';
 import { postTypePrompt, TYPES, wallClock, zonedTime } from './schedule.ts';
@@ -49,6 +49,8 @@ const TEXT: Record<string, Json> = {
     stays: (time: string) => `It stays scheduled for ${time}.`,
     edit: 'Change this post?', newMedia: 'Replace its photo or video with the one you sent', newCaption: 'New caption:',
     remove: 'Delete this post? It is removed from your drafts, and a scheduled time is cancelled.',
+    discard: (live: boolean) => `Discard this post? This only removes it from the studio. It does not delete anything already on Facebook or Instagram.${live ? ' It may already be live, so check your pages first.' : ''}`,
+    discardRun: (name: string) => `Discard the missed run "${name}"? This only removes it from the studio. Nothing is posted.`,
     generate: (format: string, style: string) => `Create a new ${format} draft${style ? ` in a ${style} style` : ''}? Alfred picks the source and writes the caption. It is saved as a draft for you to review.`,
     newSchedule: 'Create this recurring schedule?', changeSchedule: (name: string) => `Change the schedule "${name}"?`,
     scheduleLines: (s: Json) => [`Name: ${s.name}`, `Format: ${s.format}`, `Days: ${s.days}`, `Time: ${s.time} (${s.timezone})`,
@@ -87,6 +89,8 @@ const TEXT: Record<string, Json> = {
     stays: (time: string) => `הפוסט נשאר מתוזמן ל-${time}.`,
     edit: 'לשנות את הפוסט הזה?', newMedia: 'החלפת התמונה או הסרטון במה ששלחתם', newCaption: 'כיתוב חדש:',
     remove: 'למחוק את הפוסט הזה? הוא יוסר מהטיוטות, ותזמון שלו יבוטל.',
+    discard: (live: boolean) => `להסיר את הפוסט הזה? הפעולה רק מסירה אותו מהסטודיו. היא לא מוחקת דבר שכבר נמצא בפייסבוק או באינסטגרם.${live ? ' ייתכן שהוא כבר פורסם, לכן בדקו קודם בדפים שלכם.' : ''}`,
+    discardRun: (name: string) => `להסיר את ההרצה שהוחמצה "${name}"? הפעולה רק מסירה אותה מהסטודיו. דבר לא יפורסם.`,
     generate: (format: string, style: string) => `ליצור טיוטה חדשה של ${format}${style ? ` בסגנון ${style}` : ''}? אלפרד יבחר את המקור ויכתוב את הכיתוב. היא תישמר כטיוטה לבדיקה שלכם.`,
     newSchedule: 'ליצור את התזמון הקבוע הזה?', changeSchedule: (name: string) => `לשנות את התזמון "${name}"?`,
     scheduleLines: (s: Json) => [`שם: ${s.name}`, `סוג: ${s.format}`, `ימים: ${s.days}`, `שעה: ${s.time} (${s.timezone})`,
@@ -140,6 +144,9 @@ const TOOLS: Json[] = [
     targets: { ...TARGETS_FIELD, description: 'The new networks for the post: facebook, instagram or both. Leave it out to keep them.' } },
     ['post_id']),
   tool('propose_delete', 'Ask the owner to approve deleting a post that is not published yet.', { post_id: { type: 'string' } }, ['post_id']),
+  tool('propose_discard', 'Ask the owner to approve discarding a post that needs attention (failed, unclear, processing, partly published, stuck) '
+    + 'or a missed schedule run (missed_id from list_posts with filter "attention"). It only removes it from the studio; nothing on Facebook or Instagram is deleted.', {
+    post_id: { type: 'string' }, missed_id: { type: 'string' } }),
   tool('propose_generate', 'Ask the owner to approve creating a new draft, like the studio\'s Create page: '
     + 'a photo or video from the Drive folder, a question from Google Forms, or a recent news story.', {
     format: { type: 'string', enum: [...TYPES, 'news'] },
@@ -320,7 +327,7 @@ function systemPrompt(chat: Json, state: Json, now: Date): string {
     '- For changes to that caption before it is approved, call propose_post again with the full new caption.',
     '- list_posts and get_post show saved posts. propose_edit changes a saved post: its caption, its time '
       + '(a new time, "now" to publish it, "draft" to unschedule it), or its photo or video (replace_media, with the one the owner sent here).',
-    '- propose_delete deletes a post. propose_generate creates a new draft from the Drive folder, Google Forms or the news.',
+    '- propose_delete deletes a post. propose_discard removes a post or missed run that needs attention from the studio (nothing on Facebook or Instagram is deleted). propose_generate creates a new draft from the Drive folder, Google Forms or the news.',
     '- When the owner refers to a post ("the previous post", "Monday\'s post"), look it up with list_posts. '
       + 'If more than one post could match, ask which one. Never guess an id.',
     'Schedules (recurring times when Alfred creates or publishes a post by itself):',
@@ -430,7 +437,7 @@ interface Toolbox { proposal: Json | null; run(name: string, args: unknown): Jso
  * proposal, with the exact studio command it runs, shown after the AI's reply.
  */
 function tools(chat: Json, state: Json, now: Date): Toolbox {
-  const drafts: Json[] = state.drafts.filter((d: Json) => d.status !== 'deleted');
+  const drafts: Json[] = state.drafts.filter((d: Json) => !['deleted', 'discarded'].includes(d.status));
   const schedules: Json[] = state.schedules ?? [];
   const result: Toolbox = { proposal: null, run: () => ({}) };
   const expires_at = new Date(now.getTime() + PROPOSAL_MS).toISOString();
@@ -445,7 +452,7 @@ function tools(chat: Json, state: Json, now: Date): Toolbox {
 
   const run: Record<string, (args: Json) => Json> = {
     list_posts({ filter = 'open' }) {
-      const attention = (d: Json): boolean => ['failed', 'uncertain'].includes(d.status)
+      const attention = (d: Json): boolean => canDiscard(d, now)
         || (d.status === 'scheduled' && ageMs(now, d.scheduled_at) > 30 * 60 * 1000);
       const matches: Record<string, (d: Json) => boolean> = { open: d => EDITABLE.includes(d.status) || d.status === 'uncertain',
         scheduled: d => d.status === 'scheduled', drafts: d => d.status === 'draft', attention,
@@ -524,6 +531,19 @@ function tools(chat: Json, state: Json, now: Date): Toolbox {
       const problem = notChangeable(draft);
       if (problem || !draft) return { error: problem };
       return propose({ kind: 'delete', current: String(draft.text ?? ''), command: { action: 'delete_draft', draft_id: draft.id, revision: draft.revision } });
+    },
+    propose_discard({ post_id, missed_id }) {
+      if (missed_id) {
+        const found = ((state.missed_runs ?? []) as Json[]).find(r => r.id && r.id === missed_id && ['missed', 'failed'].includes(r.status));
+        if (!found || drafts.some(d => d.id === (found.draft_id || found.id)))
+          return { error: 'There is no missed run with this id. Call list_posts with filter "attention" first.' };
+        return propose({ kind: 'discard', run: true, name: found.name, command: { action: 'discard_missed', missed_id: found.id } });
+      }
+      const draft = post(post_id);
+      if (!draft) return { error: 'There is no post with this id. Call list_posts first.' };
+      if (!canDiscard(draft, now)) return { error: `This post is ${draft.status} and does not need attention. Use propose_delete for drafts.` };
+      const live = ['uncertain', 'processing', 'published'].includes(draft.status) || Boolean(draft.facebook_id);
+      return propose({ kind: 'discard', live, current: String(draft.text ?? ''), command: { action: 'discard_draft', draft_id: draft.id } });
     },
     propose_generate({ format, style = 'default' }) {
       if (![...TYPES, 'news'].includes(format)) return { error: 'Choose photo (image), video, question or news.' };
@@ -643,6 +663,7 @@ function proposalText(p: Json, lang: string): string {
       ...(p.targets && p.news && p.targets.includes('instagram') ? [t.linkSkip] : []),
       ...(p.stays ? [t.stays(time(p.stays))] : []),
       '', p.caption ? `${t.newCaption}\n${clip(p.caption, t)}` : clip(p.current, t, 600)].join('\n');
+    case 'discard': return p.run ? t.discardRun(p.name) : `${t.discard(p.live)}\n\n${clip(p.current, t, 600)}`;
     case 'delete': return `${t.remove}\n\n${clip(p.current, t, 600)}`;
     case 'generate': return t.generate(t.formats[p.format], p.style === 'default' ? '' : t.styles[p.style]);
     case 'schedule': {
@@ -995,7 +1016,7 @@ const MESSAGES: Record<string, Record<string, string>> = {
   en: { draft: 'Saved as a draft in Alfred Studio.', scheduled: 'Scheduled for {time}.',
     published: 'Published on Facebook: {url}', pending: 'Published on Facebook. Confirming the link…', processing: 'Sent to Facebook. The video is still processing: {url}',
     unscheduled: 'Unscheduled. The post is back in your drafts.', failed: 'That did not work: {error}',
-    deleted: 'The post was deleted.', saved_schedule: 'The schedule "{name}" was saved.',
+    deleted: 'The post was deleted.', discarded: 'Discarded. It is removed from the studio.', saved_schedule: 'The schedule "{name}" was saved.',
     paused: 'The schedule "{name}" is paused.', resumed: 'The schedule "{name}" is on again.',
     deleted_schedule: 'The schedule was deleted.', ran_due: 'The schedule check finished.',
     missing: 'The post could not be found. Check Alfred Studio.',
@@ -1006,7 +1027,7 @@ const MESSAGES: Record<string, Record<string, string>> = {
   he: { draft: 'נשמר כטיוטה ב-Alfred Studio.', scheduled: 'תוזמן ל-{time}.',
     published: 'פורסם בפייסבוק: {url}', pending: 'פורסם בפייסבוק. מאשרים את הקישור…', processing: 'נשלח לפייסבוק. הסרטון עדיין בעיבוד: {url}',
     unscheduled: 'התזמון בוטל. הפוסט חזר לטיוטות.', failed: 'זה לא הצליח: {error}',
-    deleted: 'הפוסט נמחק.', saved_schedule: 'התזמון "{name}" נשמר.',
+    deleted: 'הפוסט נמחק.', discarded: 'הוסר מהסטודיו.', saved_schedule: 'התזמון "{name}" נשמר.',
     paused: 'התזמון "{name}" הושהה.', resumed: 'התזמון "{name}" פועל שוב.',
     deleted_schedule: 'התזמון נמחק.', ran_due: 'בדיקת התזמונים הסתיימה.',
     missing: 'הפוסט לא נמצא. בדקו ב-Alfred Studio.',
@@ -1040,6 +1061,7 @@ export function message(command: Json, state: Json, error?: string | null): stri
   if (error) return fill(text.failed, { error });
   if (action === 'cancel_draft') return text.unscheduled ?? '';
   if (action === 'delete_draft') return text.deleted ?? '';
+  if (action === 'discard_draft' || action === 'discard_missed') return text.discarded ?? '';
   if (action === 'run_due') return text.ran_due ?? '';
   if (action === 'delete_schedule') return text.deleted_schedule ?? '';
   if (action === 'save_schedule' || action === 'toggle_schedule') {

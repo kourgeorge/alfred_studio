@@ -508,7 +508,7 @@ describe('the AI and the studio', () => {
     await w.webhook(message({ text: 'hi' }));
     await w.webhook(message({ text: 'again' }));
     expect(requests.map(r => r.reasoning_effort ?? null)).toEqual([null, 'none', 'none']);
-    expect(requests.every(r => r.model === 'reasoning-model' && r.tools.length === 12)).toBe(true);
+    expect(requests.every(r => r.model === 'reasoning-model' && r.tools.length === 13)).toBe(true);
     // A bot-only model takes priority over the studio's shared model.
     w.env.TELEGRAM_OPENAI_MODEL = 'bot-model';
     await w.webhook(message({ text: 'third' }));

@@ -1,9 +1,9 @@
 import type { ReactElement } from 'react';
-import { INSTAGRAM_STATS_DAYS, type Draft } from '../../lib/state.ts';
+import { canDiscard, INSTAGRAM_STATS_DAYS, type Draft } from '../../lib/state.ts';
 import { Icon } from '../components/icons.tsx';
 import { locale, t } from '../i18n/i18n.ts';
 import { PauseBanner } from '../components/PauseAll.tsx';
-import { Badge, EmptyState, FacebookLink, Heading, InstagramLink, InstagramResult, LiveStatus, NetworkBadges, TargetIcons, TypeIcon } from '../components/Shared.tsx';
+import { Badge, DiscardButton, EmptyState, FacebookLink, Heading, InstagramLink, InstagramResult, LiveStatus, NetworkBadges, TargetIcons, TypeIcon } from '../components/Shared.tsx';
 import { WeeklyCalendar } from '../components/WeeklyCalendar.tsx';
 import { DraftRow } from '../components/DraftRow.tsx';
 import { useTypeLabel } from '../components/useTypeLabel.ts';
@@ -37,7 +37,7 @@ function UpcomingRows(): ReactElement {
   const typeLabel = useTypeLabel();
   const items = [
     ...state.schedules.filter(s => s.enabled).map(s => {
-      const run = scheduleRun(s, state.drafts);
+      const run = scheduleRun(s, state.drafts, new Date(), state.missed_runs);
       const pendingRun = Boolean(run && ['waiting', 'overdue', 'missed'].includes(run.status));
       return { name: s.name, type: s.type, label: typeLabel(s.type, s.post_type_id), date: pendingRun ? run!.date : nextOccurrence(s),
         mode: s.mode, targets: postTargets(s), status: pendingRun ? run!.status : null };
@@ -78,7 +78,7 @@ function RecentPosts(): ReactElement | null {
 
 export function Overview(): ReactElement {
   const { state, newPost } = useStudio();
-  const attention = state.drafts.filter(d => ['failed', 'uncertain'].includes(d.status));
+  const attention = state.drafts.filter(d => canDiscard(d));
   const drafts = state.drafts.filter(d => d.status === 'draft');
   const published = state.drafts.filter(d => d.status === 'published');
   const scheduled = state.schedules.filter(s => s.enabled);
@@ -97,7 +97,7 @@ export function Overview(): ReactElement {
         <div className="stat-card" key={label}><div><span className="stat-label">{label}</span><strong>{two.format(n)}</strong><small>{note}</small></div><span className="stat-icon"><Icon name={icon} /></span></div>))}</section>
       {attention.length > 0 && (
         <section className="panel attention-panel"><div className="section-title"><div><h2>{t('Needs attention')} <span className="count-chip">{attention.length}</span></h2><p>{t('These posts did not go out. Open one to fix it.')}</p></div></div>
-          {attention.slice(0, 3).map(d => <DraftRow key={d.id} draft={d} />)}</section>)}
+          {attention.slice(0, 3).map(d => <div className="attention-item" key={d.id}><DraftRow draft={d} /><DiscardButton draft={d} /></div>)}</section>)}
       <section className="panel drafts-panel"><div className="section-title"><div><h2>{t('On your desk')} <span className="count-chip">{drafts.length}</span></h2><p>{t('A few words away from ready.')}</p></div>
         <a className="text-link" href="#activity?filter=drafts">{t('Open drafts')} <Icon name="arrow" /></a></div>
         {drafts.length ? drafts.slice(0, 3).map(d => <DraftRow key={d.id} draft={d} />) : <EmptyState icon="edit" title={t('Room for your next idea')} description={t('Create a photo, video, or question post to get started.')} />}</section>

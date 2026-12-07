@@ -13,7 +13,7 @@ import * as content from './openai.ts';
 import { captionPrompt, hintPrompt, schedulePrompt, instagramLinesPrompt, openaiModels, saveModel, type ModelsApi, instagramCaptionText, applyModel } from './openai.ts';
 import { RunError, safeError, UserError, isInt, parseIso, pyLen, pyStr, pyStrip, decoder, sha256Hex, readLimited } from './util.ts';
 import { captureMissed, findMissed, remember, runId, deletePostType, postTypeList, postTypePrompt, resolvePostType, savePostType, syncFormatPrompt, POST_TYPE_ERROR, SOURCE_ERROR, TYPES, draftTargets, dueSlot, parseFuture, validateSchedule, validateTargets, deleteSource, folderFor, resolveSource, saveSource, sourceList } from './schedule.ts';
-import { alertSettingsOf, networkStates, addHistory, captionProblems, mediaProblems, keyProblems, readiness, type Readiness, type Draft, type Network } from './state.ts';
+import { alertSettingsOf, canDiscard, networkStates, addHistory, captionProblems, mediaProblems, keyProblems, readiness, type Readiness, type Draft, type Network } from './state.ts';
 import { sendAlert } from './alerts.ts';
 import { Google, questionsWithImages, questionKey } from './google.ts';
 import * as images from './images.ts';
@@ -502,6 +502,7 @@ export class Studio {
   private async saveFoundInstagram(draftId: unknown, post: { id: string; url: string | null }, alone: boolean): Promise<void> {
     await this.store.change((state: Json) => {
       const item = findDraft(state, draftId);
+      if (item.status === 'discarded') return;
       item.instagram = { ...(item.instagram ?? {}), status: 'published', id: post.id, url: post.url, error: null, reason: null,
         confirmed_at: nowIso(this.clock()), link_pending: false };
       delete item.instagram.media_token;
@@ -580,6 +581,7 @@ export class Studio {
     const text = `${reason}${IG_UNCERTAIN}`;
     await this.store.change((state: Json) => {
       const item = findDraft(state, draft.id);
+      if (item.status === 'discarded') return;
       if (part === 'draft' && !['preparing', 'publishing'].includes(item.status)) return;
       item.instagram = { ...(item.instagram ?? {}), status: 'uncertain', error: text };
       if (alone) Object.assign(item, { status: 'uncertain', uncertain_at: nowIso(this.clock()), error: text, error_detail: detail });
@@ -906,10 +908,15 @@ export class Studio {
           return true;
         });
         if (!claimed) continue;
+        // Marked as running here, so a discard asked now is refused until the Reel is published.
+        const alreadyActive = this.active.has(String(draft.id));
+        this.active.add(String(draft.id));
         try {
           update = { status: 'published', error: null, ...(await media.finishInstagram(record.container_id)) };
         } catch (error) {
           update = { status: 'uncertain', error: safeError(error) + IG_UNCERTAIN };
+        } finally {
+          if (!alreadyActive) this.active.delete(String(draft.id));
         }
       } else {
         update = { status: 'uncertain', error: `Instagram reported the Reel as ${status.toLowerCase()} instead of ready to publish.${IG_UNCERTAIN}` };
@@ -1191,6 +1198,8 @@ export class Studio {
       });
       return null;
     }
+    if (action === 'discard_draft') return this.discardDraft(command);
+    if (action === 'discard_missed') return this.discardMissed(command);
     if (action === 'save_schedule') return this.saveSchedule(command);
     if (action === 'save_source') return this.store.change((state: Json) => saveSource(state as any, command));
     if (action === 'save_post_type') return this.store.change((state: Json) => savePostType(state as any, command));
@@ -1241,6 +1250,50 @@ export class Studio {
     throw new UserError('Unknown command.');
   }
 
+  /**
+   * Remove a post that needs attention from the studio. Nothing is deleted on Facebook or Instagram.
+   * All follow-up stops: no status checks, recovery, alerts or Reel publishing. Refused while this process is publishing it.
+   */
+  private async discardDraft(command: Json): Promise<null> {
+    let token: string | null = null;
+    await this.store.change((state: Json) => {
+      const item = findDraft(state, command.draft_id);
+      if (item.status === 'discarded' || item.status === 'deleted') throw new UserError('This post was already removed.');
+      if (this.active.has(String(item.id)) || ['preparing', 'publishing'].includes(item.status) && !canDiscard(item, this.clock()))
+        throw new UserError('This post is being published right now. Try again in a minute.');
+      if (!canDiscard(item, this.clock())) throw new UserError('This post does not need attention. Delete it instead.');
+      const was: string = item.status;
+      const ig: Json | undefined = item.instagram;
+      if (ig) {
+        token = ig.media_token ?? null;
+        delete ig.media_token;
+        // A Reel container that is processing or being published must never be published later.
+        if (['processing', 'publishing'].includes(ig.status)) ig.status = 'discarded';
+      }
+      Object.assign(item, { status: 'discarded', discarded_from: was, discarded_at: nowIso(this.clock()), preview: null, scheduled_at: null });
+      addHistory(item, nowIso(this.clock()), 'discarded', `Discarded by the owner (was: ${was}).`);
+      for (const missed of (state.missed_runs ?? []) as Json[])
+        if (missed.draft_id === item.id || missed.id === item.missed_run_id) Object.assign(missed, { status: 'discarded', discarded_at: nowIso(this.clock()) });
+      // Alerts waiting to be sent about this post are dropped.
+      if (Array.isArray(state.alert_outbox)) state.alert_outbox = state.alert_outbox.filter((a: Json) => a.draftId !== item.id);
+    });
+    if (token) await (await this.getMedia()).removeMedia(token);
+    return null;
+  }
+
+  /** Remove a missed or failed scheduled run that has no post. */
+  private async discardMissed(command: Json): Promise<null> {
+    await this.store.change((state: Json) => {
+      const run = findMissed(state as any, command.missed_id) as Json;
+      if (!['missed', 'failed'].includes(run.status)) throw new UserError('This missed run is not available. Refresh Activity and try again.');
+      if ((state.drafts as Json[]).some(d => d.id === (run.draft_id || run.id) && d.status !== 'deleted'))
+        throw new UserError('This run already has a post. Discard the post instead.');
+      Object.assign(run, { status: 'discarded', discarded_at: nowIso(this.clock()) });
+      if (Array.isArray(state.alert_outbox)) state.alert_outbox = state.alert_outbox.filter((a: Json) => a.key !== `missed:${run.id}:missed` && a.key !== `missed:${run.id}:failed`);
+    });
+    return null;
+  }
+
   private async recoverMissed(command: Json): Promise<string> {
     await this.store.change((state: Json) => captureMissed(state as any, this.clock()));
     const { state } = await this.store.read();
@@ -1250,7 +1303,8 @@ export class Studio {
     if (!missed) throw new UserError('This missed run is not available. Refresh Activity and try again.');
     const draftId: string = missed.draft_id || missed.id;
     const draft = (state.drafts as Json[]).find(d => d.id === draftId);
-    if (draft && ['preparing', 'publishing', 'uncertain', 'deleted'].includes(draft.status))
+    if (missed.status === 'discarded') throw new UserError('This missed run was discarded.');
+    if (draft && ['preparing', 'publishing', 'uncertain', 'deleted', 'discarded'].includes(draft.status))
       throw new UserError('Review the existing post in Activity before recovering this run.');
     if (!draft) await this.generate(missed.type, draftId, { scheduleId: missed.schedule_id });
     await this.store.change((current: Json) => {

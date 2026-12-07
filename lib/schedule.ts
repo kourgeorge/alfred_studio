@@ -237,7 +237,7 @@ export async function captureMissed(state: State, now: Date,
     if (schedule.last_status === 'failed' && schedule.last_slot
         && !state.drafts.some(d => d.id === schedule.last_draft_id)) {
       const failed = await remember(state, schedule, schedule.last_slot, now);
-      Object.assign(failed, { status: 'failed', error: schedule.last_error ?? null });
+      if (failed.status !== 'discarded') Object.assign(failed, { status: 'failed', error: schedule.last_error ?? null });
     }
     const startsValue = schedule.starts_at || schedule.created_at;
     const starts = startsValue ? parseIso(startsValue)?.date : null;

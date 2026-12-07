@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactElement } from 'react';
 import { activityItems, filterActivity, type ActivityItem } from '../lib/activity.ts';
 import { Icon } from '../components/icons.tsx';
 import { sourceMessage, t } from '../i18n/i18n.ts';
-import { Badge, EmptyState, FacebookLink, Heading, InstagramLink, InstagramResult, InstagramStats, LiveStatus, MediaPreview, NetworkBadges, TypeIcon } from '../components/Shared.tsx';
+import { Badge, DiscardButton, DiscardMissedButton, EmptyState, FacebookLink, Heading, InstagramLink, InstagramResult, InstagramStats, LiveStatus, MediaPreview, NetworkBadges, TypeIcon } from '../components/Shared.tsx';
 import { useStudio } from '../lib/studio.ts';
 import { explainError } from '../lib/errors.ts';
 import { editable, formatDate, typeName } from '../lib/utils.ts';
@@ -13,7 +13,7 @@ export function operationName(action: string): string {
     save_schedule: 'Save schedule', toggle_schedule: 'Schedule', delete_schedule: 'Delete schedule', save_prompt: 'Save prompt',
     save_post_type: 'Save post type', delete_post_type: 'Delete post type', save_source: 'Save source', delete_source: 'Delete source',
     refresh_models: 'Refresh models', save_model: 'Save model', check_connection: 'Test connection', test_openai: 'Test OpenAI server',
-    refresh: 'Refresh', refresh_stats: 'Refresh stats', run_due: 'Scheduled check', recover_missed: 'Prepare missed draft' };
+    refresh: 'Refresh', refresh_stats: 'Refresh stats', run_due: 'Scheduled check', recover_missed: 'Prepare missed draft', discard_draft: 'Discard post', discard_missed: 'Discard missed run' };
   return t(names[action] || action.replaceAll('_', ' '));
 }
 
@@ -43,7 +43,7 @@ function ActivityCard({ item }: { item: ActivityItem }): ReactElement {
         <div className="activity-post-content"><div className="activity-media"><MediaPreview draft={d} /></div><p className="activity-caption" dir="auto">{d.text}</p></div>
         <footer className="activity-post-actions">
           <button className="text-link" data-action="open-draft" onClick={() => openDraft(d.id)}><Icon name={editable(d) ? 'edit' : 'chevron'} /> {editable(d) ? t('Review post') : t('Open full post')}</button>
-          <FacebookLink draft={d} /><InstagramLink draft={d} />
+          <FacebookLink draft={d} /><InstagramLink draft={d} /><DiscardButton draft={d} />
         </footer>
       </article>
     );
@@ -67,6 +67,7 @@ function ActivityCard({ item }: { item: ActivityItem }): ReactElement {
             onClick={() => void command({ action: 'recover_missed', missed_id: item.missedId || undefined, schedule_id: item.scheduleId, slot: item.slot },
               t('Preparing the missed draft…'), t('The missed run is ready to review.'))}><Icon name="edit" /> {t('Prepare missed draft')}</button>
           : null}
+        {['missed', 'failed'].includes(item.status) && item.missedId ? <DiscardMissedButton missedId={item.missedId} /> : null}
         {exists && <a className="text-link" href="#schedule">{t('Edit schedule')} <Icon name="chevron" /></a>}
       </div>
     </article>

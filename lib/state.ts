@@ -110,6 +110,28 @@ export interface Draft {
   precheck?: { key: string; ok: boolean; at: IsoTime; problems?: string[] };
 }
 
+/** A post still "preparing" or "publishing" this long, with nothing running, was cut off. */
+export const DISCARD_AFTER = 5 * 60 * 1000;
+
+/**
+ * Whether a post needs attention and can be discarded: unclear, processing, failed, partly published,
+ * or cut off while preparing/publishing for a few minutes. Plain drafts and scheduled posts are deleted instead.
+ */
+export function canDiscard(draft: Record<string, any>, now: Date = new Date()): boolean {
+  const old = (value: unknown): boolean => {
+    const at = Date.parse(String(value ?? ''));
+    return !Number.isFinite(at) || now.getTime() - at > DISCARD_AFTER;
+  };
+  const status = draft.status;
+  if (['uncertain', 'processing', 'failed'].includes(status)) return true;
+  if (['preparing', 'publishing'].includes(status)) return old((draft as Record<string, any>).stage_at);
+  if (status !== 'published') return false;
+  const ig = draft.instagram as Record<string, any> | undefined;
+  if (ig && ['failed', 'uncertain'].includes(String(ig.status))) return true;
+  if (ig?.status === 'publishing' && old(ig.publishing_since)) return true;
+  return partialSummary(draft as Draft) !== null;
+}
+
 export interface Schedule {
   id: string;
   created_at: IsoTime;
@@ -286,7 +308,7 @@ export const ACTIONS = [
   'save_source', 'delete_source', 'save_post_type', 'delete_post_type', 'check_connection',
   'test_openai', 'refresh_stats', 'save_studio', 'set_pause_all', 'regenerate_caption',
   'check_facebook', 'mark_published', 'retry_facebook', 'check_processing', 'mark_live', 'mark_processing_failed',
-  'retry_network', 'check_ready', 'save_alert_settings',
+  'retry_network', 'check_ready', 'save_alert_settings', 'discard_draft', 'discard_missed',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -421,6 +443,11 @@ export function validateCommand(input: unknown): Command {
   // Run the pre-publish checks on one draft (nothing is posted).
   if (action === 'check_ready' && (!isText(command.draft_id) || !command.draft_id || command.draft_id.length > 150))
     fail('Choose a draft.');
+  // Discard a post or a missed run that needs attention.
+  if (action === 'discard_draft' && (!isText(command.draft_id) || !command.draft_id || command.draft_id.length > 150))
+    fail('Choose a draft.');
+  if (action === 'discard_missed' && (!isText(command.missed_id) || !/^[\w-]{1,150}$/.test(command.missed_id)))
+    fail('Choose a missed run.');
   // Commands approved in the Telegram bot report back to that chat when they finish.
   if (command.notify_chat_id !== undefined && (!isText(command.notify_chat_id) || !/^-?\d{1,20}$/.test(command.notify_chat_id)))
     fail('Invalid studio command.');

@@ -276,6 +276,14 @@ export function demoCommand(state: State, command: DemoCommand): string | undefi
       result = draft.id; break;
     }
     case 'delete_draft': draft.status = 'deleted'; break;
+    case 'discard_draft':
+      addHistory(draft, new Date().toISOString(), 'discarded', `Discarded by the owner (was: ${draft.status}).`);
+      Object.assign(draft, { discarded_from: draft.status, status: 'discarded', preview: null, scheduled_at: null }); break;
+    case 'discard_missed': {
+      const run = (state.missed_runs ?? []).find(r => r.id === command.missed_id);
+      if (run) run.status = 'discarded';
+      break;
+    }
     case 'save_schedule': {
       const existing = state.schedules.find(s => s.id === command.schedule_id);
       if (existing) Object.assign(existing, command.schedule, { starts_at: new Date().toISOString() });
