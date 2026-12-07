@@ -32,7 +32,8 @@ npm run test:browser   # browser tests (needs Playwright browsers)
 - `config/`: `prompts.json` and `caption_styles.json`, the built-in AI prompts and caption styles.
 - `test/`: all tests (`test/*.test.ts`); the browser tests are in `test/browser/`.
 - `deploy/`: the server file: `alfred-web.service` (systemd).
-- `scripts/`: `deploy.sh`, the one command that updates the server.
+- `scripts/`: `deploy.sh` (updates the server), `check.sh` (type check, tests and build, all local) and
+  `install-hooks.sh` (runs `check.sh` before every `git push`).
 
 `.env.example` lists the settings the server reads. The main ones are `STUDIO_PASSWORD`,
 `SESSION_SECRET` and `STUDIO_GATEWAY_URL`. Data is kept in `data/`
