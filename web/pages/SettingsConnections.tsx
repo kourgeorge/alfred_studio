@@ -12,6 +12,7 @@ import { TimezoneSelect } from '../components/ScheduleForm.tsx';
 import { useStudio, type Studio } from '../lib/studio.ts';
 import { explainError } from '../lib/errors.ts';
 import { formatDate } from '../lib/utils.ts';
+import { ALERT_EVENTS, alertSettingsOf, type AlertEvent, type AlertSettings } from '../../lib/state.ts';
 
 const kindNames = (): Record<SourceKind, string> => ({ image: t('Photos'), video: t('Videos'), question: t('Question forms') });
 const inUseMessage = (names: string[]): string => t('This source is used by: {names}. Choose another source for those schedules first.', { names: names.join(', ') });
@@ -167,6 +168,46 @@ function OpenAiTest(): ReactElement {
   );
 }
 
+// ---- Alerts: which events notify the owner ----
+
+const alertLabels = (): Record<AlertEvent, string> => ({
+  failed_facebook: t('Post failed on Facebook'), failed_instagram: t('Post failed on Instagram'),
+  unclear_facebook: t('Post not confirmed (unclear) on Facebook'), unclear_instagram: t('Post not confirmed (unclear) on Instagram'),
+  run_missed: t('Scheduled post missed or not posted'), precheck: t('Scheduled post would fail (checked 1 hour ahead)'),
+  stuck: t('Video stuck processing'), connection: t('Connection broken or fixed'),
+  published_facebook: t('Post published on Facebook'), published_instagram: t('Post published on Instagram'),
+});
+
+/** Settings: a table of events with an Email and a Telegram checkbox, and how much detail the email has. */
+export function AlertsPanel(): ReactElement {
+  const { state, demo, blocked, command, patchState, toast } = useStudio();
+  const saved = alertSettingsOf(state.alert_settings);
+  const [draft, setDraft] = useState<AlertSettings>(saved);
+  const changed = JSON.stringify(draft) !== JSON.stringify(saved);
+  const labels = alertLabels();
+  const flip = (event: AlertEvent, channel: 'email' | 'telegram') =>
+    setDraft(prev => ({ ...prev, events: { ...prev.events, [event]: { ...prev.events[event], [channel]: !prev.events[event][channel] } } }));
+  function save(event: FormEvent) {
+    event.preventDefault();
+    if (demo) { patchState(s => ({ ...s, alert_settings: draft })); toast(t('Alert settings saved')); return; }
+    void command({ action: 'save_alert_settings', alert_settings: draft }, t('Saving your alert settings…'), t('Alert settings saved'));
+  }
+  return (
+    <div className="settings-layout"><form className="settings-form" id="alerts-form" onSubmit={save}><section className="panel">
+      <div className="section-title"><div><h2>{t('Alerts')}</h2><p>{t('Choose which events notify you, and how much the email says.')}</p></div></div>
+      <table className="alerts-table"><thead><tr><th>{t('Event')}</th><th>{t('Email')}</th><th>Telegram</th></tr></thead>
+        <tbody>{ALERT_EVENTS.map(name => <tr key={name} data-alert-event={name}><td>{labels[name]}</td>
+          {(['email', 'telegram'] as const).map(channel => <td key={channel}>
+            <input type="checkbox" aria-label={`${labels[name]}: ${channel === 'email' ? t('Email') : 'Telegram'}`} data-channel={channel} checked={draft.events[name][channel]} disabled={blocked} onChange={() => flip(name, channel)} /></td>)}</tr>)}</tbody></table>
+      <label><input type="checkbox" id="alert-reason" checked={draft.reason} disabled={blocked} onChange={() => setDraft(prev => ({ ...prev, reason: !prev.reason }))} /> {t('Include the reason (error) in the email')}</label>
+      <label><input type="checkbox" id="alert-caption" checked={draft.caption} disabled={blocked} onChange={() => setDraft(prev => ({ ...prev, caption: !prev.caption }))} /> {t('Include the caption (first 200 characters)')}</label>
+      <p className="field-hint">{t('Links to the post are always included. A daily summary is not available yet.')}</p>
+      <div className="settings-save"><span></span>
+        <button type="submit" className="btn primary" disabled={blocked || !changed}><Icon name="check" /> {t('Save alert settings')}</button></div>
+    </section></form></div>
+  );
+}
+
 // ---- Email alerts ----
 
 function EmailTest(): ReactElement {
@@ -278,6 +319,7 @@ export function Connections({ section, secretNames, secretsLoaded, secretsError 
   return (
     <>
       {accounts && <StudioPanel />}
+      {accounts && <AlertsPanel />}
       <div className="settings-layout">
         <form id="settings-form" className="settings-form" onSubmit={e => void submit(e)}>
           {accounts && <><section className="panel"><div className="section-title"><div className="settings-title"><span className="service-symbol facebook-symbol">f</span><div><h2>Facebook</h2><p>{t('The page you’re sharing with.')}</p></div></div>{configured('FB_PAGE_ACCESS_TOKEN')}</div>

@@ -13,7 +13,7 @@ import * as content from './openai.ts';
 import { captionPrompt, hintPrompt, schedulePrompt, instagramLinesPrompt, openaiModels, saveModel, type ModelsApi, instagramCaptionText, applyModel } from './openai.ts';
 import { RunError, safeError, UserError, isInt, parseIso, pyLen, pyStr, pyStrip, decoder, sha256Hex, readLimited } from './util.ts';
 import { captureMissed, findMissed, remember, runId, deletePostType, postTypeList, postTypePrompt, resolvePostType, savePostType, syncFormatPrompt, POST_TYPE_ERROR, SOURCE_ERROR, TYPES, draftTargets, dueSlot, parseFuture, validateSchedule, validateTargets, deleteSource, folderFor, resolveSource, saveSource, sourceList } from './schedule.ts';
-import { networkStates, addHistory, captionProblems, mediaProblems, keyProblems, readiness, type Readiness, type Draft, type Network } from './state.ts';
+import { alertSettingsOf, networkStates, addHistory, captionProblems, mediaProblems, keyProblems, readiness, type Readiness, type Draft, type Network } from './state.ts';
 import { sendAlert } from './alerts.ts';
 import { Google, questionsWithImages, questionKey } from './google.ts';
 import * as images from './images.ts';
@@ -1113,6 +1113,11 @@ export class Studio {
       await this.store.change((state: Json) => { state.studio_settings = { name, timezone }; });
       return null;
     }
+    if (action === 'save_alert_settings') {
+      const settings = alertSettingsOf(command.alert_settings);
+      await this.store.change((state: Json) => { state.alert_settings = settings; });
+      return null;
+    }
     if (action === 'set_pause_all') {
       await this.store.change((state: Json) => { state.publishing_paused = command.paused === true; });
       return null;
@@ -1843,7 +1848,7 @@ export class MediaService {
 export function createStudio(store: FileStore, env: Env = process.env, options: StudioOptions = {}): Studio {
   const live = (): Env => effectiveEnv(env);
   const alert = async (text: string, links: string[]): Promise<void> => {
-    await sendAlert('other', text, links, { env: live(), store });
+    await sendAlert('other', text, links, { env: live(), store, events: ['precheck'], settings: (await store.read()).state.alert_settings });
   };
   return new Studio(store, async () => {
     const { state } = await store.read();

@@ -287,6 +287,7 @@ export function demoCommand(state: State, command: DemoCommand): string | undefi
     case 'delete_source': deleteSource(state, command); break;
     case 'save_post_type': result = savePostType(state, command); break;
     case 'delete_post_type': deletePostType(state, command); break;
+    case 'save_alert_settings': state.alert_settings = command.alert_settings; break;
     case 'set_pause_all': state.publishing_paused = command.paused === true; break;
     case 'toggle_schedule':Object.assign(state.schedules.find(s => s.id === command.schedule_id)!, { enabled: command.enabled, starts_at: new Date().toISOString() }); break;
     case 'delete_schedule': state.schedules = state.schedules.filter(s => s.id !== command.schedule_id); break;

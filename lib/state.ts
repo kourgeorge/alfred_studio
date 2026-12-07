@@ -204,6 +204,7 @@ export interface State {
   ai_settings?: { model: string; revision: number };
   /** The studio name (used until Facebook gives the page name) and the timezone for one-time posts and the footer. */
   studio_settings?: { name: string; timezone: string };
+  alert_settings?: AlertSettings;
   model_catalog?: { ids: string[]; refreshed_at?: IsoTime; [more: string]: unknown };
   openai_test?: { ok: boolean; reason?: string; status?: number; models?: unknown; checked_at: IsoTime };
   connection_check?: { checked_at: IsoTime; ok: boolean; checks: ConnectionCheckItem[] };
@@ -243,6 +244,37 @@ export function isTimezone(zone: string): boolean {
   try { new Intl.DateTimeFormat('en', { timeZone: zone }); return true; } catch { return false; }
 }
 
+// ---- Alerts settings: which events notify the owner, on which channel, and how much detail ----
+export const ALERT_EVENTS = ['failed_facebook', 'failed_instagram', 'unclear_facebook', 'unclear_instagram', 'run_missed', 'precheck',
+  'stuck', 'connection', 'published_facebook', 'published_instagram'] as const;
+export type AlertEvent = (typeof ALERT_EVENTS)[number];
+export interface AlertSettings { events: Record<AlertEvent, { email: boolean; telegram: boolean }>; reason: boolean; caption: boolean }
+
+/** The saved Alerts settings with every missing part filled in; nothing saved means everything on (today's behaviour). */
+export function alertSettingsOf(raw: unknown): AlertSettings {
+  const saved = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, any>;
+  const events = {} as AlertSettings['events'];
+  for (const event of ALERT_EVENTS) {
+    const row = saved.events?.[event];
+    events[event] = { email: row?.email !== false, telegram: row?.telegram !== false };
+  }
+  return { events, reason: saved.reason !== false, caption: saved.caption !== false };
+}
+
+/** True when the value is a complete, well-formed Alerts settings object. */
+export function validAlertSettings(value: unknown): value is AlertSettings {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const v = value as Record<string, any>;
+  if (typeof v.reason !== 'boolean' || typeof v.caption !== 'boolean') return false;
+  if (typeof v.events !== 'object' || v.events === null || Array.isArray(v.events)) return false;
+  if (Object.keys(v.events).some(key => !(ALERT_EVENTS as readonly string[]).includes(key))) return false;
+  return ALERT_EVENTS.every(event => {
+    const row = v.events[event];
+    return typeof row === 'object' && row !== null && typeof row.email === 'boolean' && typeof row.telegram === 'boolean'
+      && Object.keys(row).every(key => key === 'email' || key === 'telegram');
+  });
+}
+
 // ---- Dashboard commands and their checks ----
 // Dashboard commands (POST /api/commands) and the checks every command must pass.
 // A copy of validateCommand in gateway/core.js; the messages are the same.
@@ -254,7 +286,7 @@ export const ACTIONS = [
   'save_source', 'delete_source', 'save_post_type', 'delete_post_type', 'check_connection',
   'test_openai', 'refresh_stats', 'save_studio', 'set_pause_all', 'regenerate_caption',
   'check_facebook', 'mark_published', 'retry_facebook', 'check_processing', 'mark_live', 'mark_processing_failed',
-  'retry_network', 'check_ready',
+  'retry_network', 'check_ready', 'save_alert_settings',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -440,6 +472,7 @@ export function validateCommand(input: unknown): Command {
   if (action === 'save_studio' && (typeof command.name !== 'string' || command.name.length > 100
     || typeof command.timezone !== 'string' || !isTimezone(command.timezone)))
     fail('Invalid studio settings.');
+  if (action === 'save_alert_settings' && !validAlertSettings(command.alert_settings)) fail('Invalid alert settings.');
   if (action === 'set_pause_all' && typeof command.paused !== 'boolean') fail('Invalid pause setting.');
   return command;
 }
