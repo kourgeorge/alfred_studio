@@ -90,6 +90,10 @@ export async function telegramValue(name: string): Promise<string> {
   return (await api<{ value: string }>(`/telegram/${name}/value`)).value;
 }
 
+/** Sends one test email with the saved Gmail settings. The answer is plain: ok, or the real reason it failed. */
+export const sendTestEmail = (lang: 'en' | 'he'): Promise<{ ok: boolean; to?: string; error?: string }> =>
+  api('/email/test', { method: 'POST', body: JSON.stringify({ lang }) });
+
 /** The names of the credentials that are saved (never their values). */
 export async function secretsStatus(): Promise<Set<string>> {
   const result = await api<{ secrets: { name: string }[] }>('/secrets');

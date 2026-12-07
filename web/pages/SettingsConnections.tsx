@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
 import type { SourceKind } from '../../lib/state.ts';
-import { saveSecrets, secretValue } from '../api.ts';
+import { saveSecrets, secretValue, sendTestEmail } from '../api.ts';
 import { changedValues, checkConnectionValues, checkKind, checkText, openaiTestText, parseDriveFolder, SOURCE_NAME_ERROR } from '../lib/forms.ts';
 import { Icon } from '../components/icons.tsx';
 import { sourceMessage, t } from '../i18n/i18n.ts';
@@ -167,6 +167,30 @@ function OpenAiTest(): ReactElement {
   );
 }
 
+// ---- Email alerts ----
+
+function EmailTest(): ReactElement {
+  const { demo, blocked } = useStudio();
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  async function run(): Promise<void> {
+    if (demo) { setResult({ ok: true, text: t('Demo: no email was sent.') }); return; }
+    setBusy(true); setResult(null);
+    try {
+      const r = await sendTestEmail(document.documentElement.lang === 'he' ? 'he' : 'en');
+      setResult(r.ok ? { ok: true, text: t('Test email sent to {to}.', { to: r.to ?? '' }) } : { ok: false, text: t(sourceMessage(r.error ?? '')) });
+    } catch (failure) { setResult({ ok: false, text: explainError(failure).message }); }
+    setBusy(false);
+  }
+  return (
+    <div className="connection-test" data-network="email">
+      <button type="button" className="btn secondary" data-action="test-email" disabled={blocked || busy} onClick={() => void run()}><Icon name="check" /> {busy ? t('Sending…') : t('Send test email')}</button>
+      {result && <p className={`connection-check-summary ${result.ok ? 'pass' : 'fail'}`} data-email-test={result.ok ? 'ok' : 'failed'} role="status">{result.text}</p>}
+      <p className="field-hint">{t('Save the address and app password first; the test uses the saved values.')}</p>
+    </div>
+  );
+}
+
 // ---- The credentials form ----
 
 const SETTING_FIELDS = ['FB_PAGE_ID', 'IG_USER_ID', 'OPENAI_BASE_URL'];
@@ -189,6 +213,7 @@ export function Connections({ section, secretNames, secretsLoaded, secretsError 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [added, setAdded] = useState<Set<string>>(new Set());
+  const accounts = section === 'accounts';
 
   const configured = (name: string): ReactElement => {
     const set = demo || secretNames.has(name) || added.has(name);
@@ -208,6 +233,23 @@ export function Connections({ section, secretNames, secretsLoaded, secretsError 
         value={typed[name] ?? revealed[name] ?? ''} onChange={value => setTyped(prev => ({ ...prev, [name]: value }))}
         show={Boolean(shown[id])} onShow={show => setShown(prev => ({ ...prev, [id]: show }))}
         load={!demo && revealed[name] === undefined ? async () => { const value = await secretValue(name); setRevealed(prev => ({ ...prev, [name]: value })); } : undefined} />
+    </>);
+
+  // The two email addresses are not secret: they show as normal text once loaded.
+  const emailSaved = secretNames.has('GMAIL_ADDRESS') || added.has('GMAIL_ADDRESS');
+  useEffect(() => {
+    if (demo || !accounts || !secretsLoaded || !emailSaved) return;
+    for (const name of ['GMAIL_ADDRESS', 'ALERT_EMAIL_TO']) {
+      if (!secretNames.has(name) && !added.has(name)) continue;
+      void secretValue(name).then(value => setRevealed(prev => prev[name] === undefined ? { ...prev, [name]: value } : prev)).catch(() => undefined);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [demo, secretsLoaded, emailSaved]);
+  const address = (id: string, name: string, label: string, placeholder: string): ReactElement => (
+    <>
+      <label htmlFor={id}>{label}</label>
+      <input id={id} name={name} type="email" dir="ltr" value={typed[name] ?? revealed[name] ?? ''} placeholder={placeholder} autoComplete="off" disabled={blocked}
+        onChange={e => setTyped(prev => ({ ...prev, [name]: e.target.value }))} />
     </>);
 
   const fieldsNow = (): Record<string, { value: string; saved?: string }> => Object.fromEntries(Object.entries(typed).map(([name, value]) =>
@@ -231,7 +273,6 @@ export function Connections({ section, secretNames, secretsLoaded, secretsError 
     } catch (failure) { setBusy(false); setError(explainError(failure).message); }
   }
 
-  const accounts = section === 'accounts';
   return (
     <>
       {accounts && <StudioPanel />}
@@ -260,6 +301,12 @@ export function Connections({ section, secretNames, secretsLoaded, secretsError 
               <textarea id="google-key" name="GOOGLE_SERVICE_ACCOUNT_JSON" className="credential-textarea" placeholder={t('Paste the new service account JSON')} spellCheck={false} autoComplete="off" disabled={blocked}
                 value={typed.GOOGLE_SERVICE_ACCOUNT_JSON ?? ''} onChange={e => setTyped(prev => ({ ...prev, GOOGLE_SERVICE_ACCOUNT_JSON: e.target.value }))}></textarea>
               <p className="field-hint">{t('Share each media folder and question form with the service account email.')}</p></details></section></>}
+          {accounts && <section className="panel" id="email-section"><div className="section-title"><div className="settings-title"><span className="service-symbol google-symbol"><Icon name="info" /></span><div><h2>{t('Email alerts')}</h2><p>{t('Get an email when a post fails or a scheduled run is missed.')}</p></div></div>{configured('GMAIL_APP_PASSWORD')}</div>
+            {address('gmail-address', 'GMAIL_ADDRESS', t('Gmail address'), 'you@gmail.com')}
+            {secret('gmail-password', 'GMAIL_APP_PASSWORD', t('Gmail app password'), t('Paste a new Gmail app password'))}
+            <p className="field-hint">{t('Make an app password in your Google account (Security → 2-Step Verification → App passwords). Your normal Gmail password will not work.')}</p>
+            {address('alert-email-to', 'ALERT_EMAIL_TO', t('Send alerts to'), t('Same as the Gmail address'))}
+            <EmailTest /></section>}
           <div id="settings-error" className="form-error" role="alert">{error ? error : t(sourceMessage(secretsError))}</div>
           <div className="settings-save"><span><Icon name="lock" /> {t('Blank fields keep existing values.')}</span>
             <button type="submit" className="btn primary" disabled={blocked || busy}>{busy ? t('Saving…') : <><Icon name="check" /> {t('Save credentials')}</>}</button></div>

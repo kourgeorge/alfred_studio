@@ -1,6 +1,6 @@
 // Telegram alerts for failed posts and missed scheduled runs: once per failure, silent without a bot.
 import { describe, expect, it, vi } from 'vitest';
-import { alertFailures } from '../lib/telegram.ts';
+import { alertFailures, sendAlert } from '../lib/alerts.ts';
 import { Runner } from '../lib/runner.ts';
 import { MemoryStore } from './memory-store.ts';
 

@@ -6,7 +6,8 @@
 import { type Env, effectiveEnv, captureSettings } from './secrets.ts';
 import { isDue } from './schedule.ts';
 import { RunError, safeError } from './util.ts';
-import { notify as telegramNotify, alertFailures } from './telegram.ts';
+import { notify as telegramNotify } from './telegram.ts';
+import { alertFailures } from './alerts.ts';
 import type { Studio } from './studio.ts';
 
 type Json = Record<string, any>;
@@ -40,6 +41,8 @@ export class Runner {
   private notifyChat: (command: Json, error?: string | null) => Promise<void>;
   private alertOwner: () => Promise<void>;
   private every: number;
+  /** The language of the last command that named one (he or en); alerts use it. */
+  private lang: 'en' | 'he' = 'en';
   private timer: ReturnType<typeof setInterval> | null = null;
   private tail: Promise<void> = Promise.resolve();
   private waiting = 0;
@@ -55,7 +58,7 @@ export class Runner {
     this.log = options.log ?? ((text: string) => console.log(text));
     this.every = options.checkEveryMs ?? CHECK_EVERY_MS;
     this.alertOwner = options.alert ?? (() =>
-      alertFailures(this.store, { env: this.env(), log: this.log, now: this.now() }));
+      alertFailures(this.store, { env: this.env(), log: this.log, now: this.now(), lang: this.lang }));
     this.notifyChat = options.notify ?? ((command, error) =>
       telegramNotify(command, this.store, { env: this.env(), log: this.log }, error));
   }
@@ -92,6 +95,7 @@ export class Runner {
 
   /** Start a dashboard command. Returns at once; the command runs when the line is free. */
   command(command: Json): Promise<void> {
+    if (command.notify_language === 'he' || command.notify_language === 'en') this.lang = command.notify_language;
     return this.enqueue(async () => {
       try { await this.runCommand(command); } finally { await this.alertSafely(); }
     });
@@ -99,7 +103,7 @@ export class Runner {
 
   /** A failing alert never breaks a run. */
   private async alertSafely(): Promise<void> {
-    try { await this.alertOwner(); } catch { this.log('Telegram alert failed.'); }
+    try { await this.alertOwner(); } catch { this.log('Alert failed.'); }
   }
 
   private async runCommand(command: Json): Promise<void> {

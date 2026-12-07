@@ -17,6 +17,7 @@ import { captureSettings, readSecrets, SecretsError, writeSecret, type Env, SECR
 import { PREVIEW_PREFIX, StoreError, FileStore } from './lib/store.ts';
 import { botSettings, dropBotOpenAi, handleTelegram, type BotDeps, connectTelegram, saveTelegram, telegramStatus, type SettingsDeps } from './lib/telegram.ts';
 import { Runner } from './lib/runner.ts';
+import { sendTestEmail, type TransportFactory } from './lib/email.ts';
 import { createStudio } from './lib/studio.ts';
 import { setupTelegram } from './lib/telegram.ts';
 
@@ -41,6 +42,8 @@ export interface AppOptions {
   /** For Telegram calls. Tests replace it. */
   fetchFn?: typeof fetch;
   log?: (...text: unknown[]) => void;
+  /** For the test email. Tests replace it. */
+  makeTransport?: TransportFactory;
 }
 
 type Kind = 'media' | 'webhook' | 'api' | 'root' | 'static';
@@ -254,6 +257,13 @@ export async function createApp(options: AppOptions): Promise<FastifyInstance> {
     // The bot has no key of its own any more: a new main key or base URL replaces an older bot-only copy.
     if (name === 'OPENAI_API_KEY' || name === 'OPENAI_BASE_URL') await dropBotOpenAi(settingsDeps(), name);
     return json(reply, null, 204);
+  });
+
+  // ---- test email: sends one mail with the saved Gmail settings and says plainly how it went ----
+  app.post('/api/email/test', async (request, reply) => {
+    const lang = body(request)?.lang === 'he' ? 'he' : 'en';
+    const result = await sendTestEmail(botEnv(), lang, options.makeTransport);
+    return json(reply, result.ok ? { ok: true, to: result.to } : { ok: false, error: result.error });
   });
 
   // ---- Telegram bot settings (the dashboard) ----
