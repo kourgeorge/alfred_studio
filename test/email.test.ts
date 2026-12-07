@@ -1,6 +1,6 @@
 // Email alerts: the test email, a bad password, sendAlert on both channels, and the failure alert by email.
 import { describe, expect, it, vi } from 'vitest';
-import { emailSettings, sendTestEmail, type TransportFactory } from '../lib/email.ts';
+import { emailSettings, sendTestEmail, checkAlertAddresses, type TransportFactory } from '../lib/email.ts';
 import { alertFailures, sendAlert } from '../lib/alerts.ts';
 import { MemoryStore } from './memory-store.ts';
 
@@ -21,7 +21,7 @@ describe('test email', () => {
   it('sends with the right from, to and subject (to defaults to the Gmail address)', async () => {
     const f = fake();
     const result = await sendTestEmail(MAIL, 'en', f.make);
-    expect(result).toEqual({ ok: true, to: 'owner@gmail.com' });
+    expect(result).toEqual({ ok: true, to: 'owner@gmail.com', sent: ['owner@gmail.com'], refused: [] });
     expect(f.sent[0]).toMatchObject({ from: 'owner@gmail.com', to: 'owner@gmail.com', subject: 'Alfred Studio: test email' });
     expect(f.made[0].password).toBe('abcdefghijklmnop');
   });
@@ -31,6 +31,35 @@ describe('test email', () => {
     await sendTestEmail({ ...MAIL, ALERT_EMAIL_TO: 'boss@example.com' }, 'he', f.make);
     expect(f.sent[0]).toMatchObject({ from: 'owner@gmail.com', to: 'boss@example.com' });
     expect(f.sent[0].subject).toContain('בדיקה');
+  });
+
+  it('sends to several addresses and reports each one, including a refused one', async () => {
+    const env = { ...MAIL, ALERT_EMAIL_TO: 'a@x.com, b@y.com;\nc@z.com' };
+    const f = fake();
+    const result = await sendTestEmail(env, 'en', f.make);
+    expect(result).toMatchObject({ ok: true, to: 'a@x.com, b@y.com, c@z.com', sent: ['a@x.com', 'b@y.com', 'c@z.com'], refused: [] });
+    expect(f.sent.map(m => m.to)).toEqual(['a@x.com', 'b@y.com', 'c@z.com']);
+    const sent: string[] = [];
+    const partial = await sendTestEmail(env, 'en', () => ({ sendMail: async m => { if (m.to === 'b@y.com') throw new Error('mailbox unavailable'); sent.push(m.to); } }));
+    expect(partial).toMatchObject({ ok: true, sent: ['a@x.com', 'c@z.com'], refused: [{ address: 'b@y.com' }] });
+    expect(sent).toEqual(['a@x.com', 'c@z.com']);
+  });
+
+  it('an alert reaches every address; empty means the Gmail address', async () => {
+    const f = fake();
+    await sendAlert('post_failed', 'A post failed', [], { env: { ...MAIL, ALERT_EMAIL_TO: 'a@x.com,b@y.com' }, makeTransport: f.make });
+    expect(f.sent.map(m => m.to)).toEqual(['a@x.com', 'b@y.com']);
+    const g = fake();
+    await sendAlert('post_failed', 'A post failed', [], { env: { ...MAIL, ALERT_EMAIL_TO: '  ' }, makeTransport: g.make });
+    expect(g.sent.map(m => m.to)).toEqual(['owner@gmail.com']);
+  });
+
+  it('checks addresses: bad, duplicate and too many are named', () => {
+    expect(checkAlertAddresses('a@x.com; b@y.com')).toEqual({ ok: true, list: ['a@x.com', 'b@y.com'] });
+    expect(checkAlertAddresses('')).toEqual({ ok: true, list: [] });
+    expect(checkAlertAddresses('a@x.com, nope')).toMatchObject({ ok: false, error: expect.stringContaining('nope') });
+    expect(checkAlertAddresses('a@x.com, A@x.com')).toMatchObject({ ok: false, error: expect.stringContaining('A@x.com') });
+    expect(checkAlertAddresses(Array.from({ length: 11 }, (_, i) => `u${i}@x.com`).join(','))).toMatchObject({ ok: false });
   });
 
   it('says clearly when Gmail refuses the app password, without showing it', async () => {
@@ -130,7 +159,10 @@ describe('POST /api/email/test', () => {
     for (const [name, value] of Object.entries({ ...MAIL, ALERT_EMAIL_TO: 'boss@example.com' }))
       await t.call(`/api/secrets/${name}`, { method: 'PUT', token, value: { value } });
     const ok = await t.call('/api/email/test', { method: 'POST', token, value: { lang: 'en' } });
-    expect(ok.json()).toEqual({ ok: true, to: 'boss@example.com' });
+    expect(ok.json()).toEqual({ ok: true, to: 'boss@example.com', sent: ['boss@example.com'], refused: [] });
+    const badSave = await t.call('/api/secrets/ALERT_EMAIL_TO', { method: 'PUT', token, value: { value: 'a@x.com, oops' } });
+    expect(badSave.statusCode).toBe(400);
+    expect(JSON.stringify(badSave.json())).toContain('oops');
     expect(f.sent[0]).toMatchObject({ from: 'owner@gmail.com', to: 'boss@example.com', subject: 'Alfred Studio: test email' });
     const bad = await makeApp({ options: { makeTransport: fake(Object.assign(new Error('x'), { code: 'EAUTH' })).make } });
     const t2 = await bad.login();

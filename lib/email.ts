@@ -3,9 +3,31 @@
 import nodemailer from 'nodemailer';
 import { type Env } from './secrets.ts';
 
-export interface EmailSettings { user: string; password: string; to: string }
+export interface EmailSettings { user: string; password: string; to: string; recipients: string[] }
 export interface EmailMessage { subject: string; text: string }
-export type EmailResult = { ok: true } | { ok: false; error: string };
+export type Refused = { address: string; error: string };
+export type EmailResult = { ok: true; sent?: string[]; refused?: Refused[] } | { ok: false; error: string; refused?: Refused[] };
+
+export const MAX_ALERT_ADDRESSES = 10;
+const ADDRESS = /^[^\s@,;<>()]+@[^\s@,;<>()]+\.[^\s@,;<>()]{2,}$/;
+
+/** Splits "a@x.com, b@y.com; c@z.com" (commas, semicolons, spaces or new lines) into addresses. An old single value stays as it is. */
+export function splitAddresses(text: unknown): string[] {
+  return String(text ?? '').split(/[,;\s]+/).map(a => a.trim()).filter(Boolean);
+}
+
+/** Checks the "send alerts to" text. Returns the clean list or a plain error naming the bad address. Empty is fine (means the Gmail address). */
+export function checkAlertAddresses(text: unknown): { ok: true; list: string[] } | { ok: false; error: string } {
+  const list = splitAddresses(text);
+  const seen = new Set<string>();
+  for (const address of list) {
+    if (!ADDRESS.test(address)) return { ok: false, error: `"${address}" is not a valid email address.` };
+    if (seen.has(address.toLowerCase())) return { ok: false, error: `"${address}" is listed more than once.` };
+    seen.add(address.toLowerCase());
+  }
+  if (list.length > MAX_ALERT_ADDRESSES) return { ok: false, error: `Use at most ${MAX_ALERT_ADDRESSES} addresses (you entered ${list.length}).` };
+  return { ok: true, list };
+}
 /** The part of a nodemailer transport that is used (a fake one is passed in tests). */
 export interface MailTransport {
   sendMail(message: { from: string; to: string; subject: string; text: string }): Promise<unknown>;
@@ -24,7 +46,9 @@ export function emailSettings(env: Env): EmailSettings | null {
   const user = String(env.GMAIL_ADDRESS ?? '').trim();
   const password = String(env.GMAIL_APP_PASSWORD ?? '').replace(/\s+/g, '');
   if (!user || !password) return null;
-  return { user, password, to: String(env.ALERT_EMAIL_TO ?? '').trim() || user };
+  const listed = splitAddresses(env.ALERT_EMAIL_TO);
+  const recipients = listed.length ? listed : [user];
+  return { user, password, to: recipients.join(', '), recipients };
 }
 
 /** A short, plain reason. The real server text is kept, but the password is never included. */
@@ -42,13 +66,22 @@ export function explainEmailError(error: unknown, password = ''): string {
 export async function sendEmail(settings: EmailSettings | null, message: EmailMessage,
   makeTransport: TransportFactory = gmailTransport): Promise<EmailResult> {
   if (!settings) return { ok: false, error: 'Email is not set up. Save the Gmail address and app password first.' };
-  try {
-    await makeTransport({ user: settings.user, password: settings.password }).sendMail({
-      from: settings.user, to: settings.to, subject: message.subject, text: message.text });
-    return { ok: true };
-  } catch (error) {
-    return { ok: false, error: explainEmailError(error, settings.password) };
+  // One email per address, so one bad address never blocks the others.
+  const sent: string[] = [];
+  const refused: Refused[] = [];
+  let transport: MailTransport;
+  try { transport = makeTransport({ user: settings.user, password: settings.password }); }
+  catch (error) { return { ok: false, error: explainEmailError(error, settings.password) }; }
+  for (const address of settings.recipients) {
+    try {
+      await transport.sendMail({ from: settings.user, to: address, subject: message.subject, text: message.text });
+      sent.push(address);
+    } catch (error) {
+      refused.push({ address, error: explainEmailError(error, settings.password) });
+    }
   }
+  if (!sent.length) return { ok: false, error: refused[0]?.error ?? 'The email could not be sent.', refused };
+  return { ok: true, sent, refused };
 }
 
 export const TEST_EMAIL: Record<'en' | 'he', EmailMessage> = {
@@ -59,5 +92,5 @@ export const TEST_EMAIL: Record<'en' | 'he', EmailMessage> = {
 export async function sendTestEmail(env: Env, lang: 'en' | 'he' = 'en', makeTransport?: TransportFactory): Promise<EmailResult & { to?: string }> {
   const settings = emailSettings(env);
   const result = await sendEmail(settings, TEST_EMAIL[lang], makeTransport);
-  return result.ok && settings ? { ...result, to: settings.to } : result;
+  return result.ok ? { ...result, to: (result.sent ?? []).join(', ') } : result;
 }

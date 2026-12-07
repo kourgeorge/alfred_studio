@@ -91,7 +91,7 @@ export async function telegramValue(name: string): Promise<string> {
 }
 
 /** Sends one test email with the saved Gmail settings. The answer is plain: ok, or the real reason it failed. */
-export const sendTestEmail = (lang: 'en' | 'he'): Promise<{ ok: boolean; to?: string; error?: string }> =>
+export const sendTestEmail = (lang: 'en' | 'he'): Promise<{ ok: boolean; to?: string; sent?: string[]; refused?: { address: string; error: string }[]; error?: string }> =>
   api('/email/test', { method: 'POST', body: JSON.stringify({ lang }) });
 
 /** The names of the credentials that are saved (never their values). */

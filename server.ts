@@ -17,7 +17,7 @@ import { captureSettings, readSecrets, SecretsError, writeSecret, type Env, SECR
 import { PREVIEW_PREFIX, StoreError, FileStore } from './lib/store.ts';
 import { botSettings, dropBotOpenAi, handleTelegram, type BotDeps, connectTelegram, saveTelegram, telegramStatus, type SettingsDeps } from './lib/telegram.ts';
 import { Runner } from './lib/runner.ts';
-import { sendTestEmail, type TransportFactory } from './lib/email.ts';
+import { sendTestEmail, checkAlertAddresses, type TransportFactory } from './lib/email.ts';
 import { createStudio } from './lib/studio.ts';
 import { setupTelegram } from './lib/telegram.ts';
 
@@ -251,8 +251,13 @@ export async function createApp(options: AppOptions): Promise<FastifyInstance> {
     const name = (request.params as Json).name as string;
     if (!SECRET_NAMES.includes(name)) throw new HttpError(404, 'This studio endpoint does not exist.');
     const value = body(request);
-    const text = typeof value?.value === 'string' ? value.value : '';
+    let text = typeof value?.value === 'string' ? value.value : '';
     if (!text.trim() || text.length > 100000) throw new HttpError(400, 'Enter a value to save.');
+    if (name === 'ALERT_EMAIL_TO') {
+      const checked = checkAlertAddresses(text);
+      if (!checked.ok) throw new HttpError(400, checked.error);
+      text = checked.list.join(', ');
+    }
     writeSecret(env(), name, text);
     // The bot has no key of its own any more: a new main key or base URL replaces an older bot-only copy.
     if (name === 'OPENAI_API_KEY' || name === 'OPENAI_BASE_URL') await dropBotOpenAi(settingsDeps(), name);
@@ -263,7 +268,7 @@ export async function createApp(options: AppOptions): Promise<FastifyInstance> {
   app.post('/api/email/test', async (request, reply) => {
     const lang = body(request)?.lang === 'he' ? 'he' : 'en';
     const result = await sendTestEmail(botEnv(), lang, options.makeTransport);
-    return json(reply, result.ok ? { ok: true, to: result.to } : { ok: false, error: result.error });
+    return json(reply, result.ok ? { ok: true, to: result.to, sent: result.sent ?? [], refused: result.refused ?? [] } : { ok: false, error: result.error, refused: result.refused ?? [] });
   });
 
   // ---- Telegram bot settings (the dashboard) ----

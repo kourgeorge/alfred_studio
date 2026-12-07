@@ -85,7 +85,18 @@ export function checkConnectionValues(input: Record<string, string>): Record<str
       values.OPENAI_BASE_URL = `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, '')}`;
     } catch { throw new Error(t('The API base URL is not valid. Use an https:// address (http:// only for localhost).')); }
   }
-  if (values.FB_PAGE_ID && !/^\d+$/.test(values.FB_PAGE_ID)) throw new Error(t('The Facebook page ID should contain only numbers.'));
+  if (values.ALERT_EMAIL_TO) {
+    const list = values.ALERT_EMAIL_TO.split(/[,;\s]+/).filter(Boolean);
+    const seen = new Set<string>();
+    for (const address of list) {
+      if (!/^[^\s@,;<>()]+@[^\s@,;<>()]+\.[^\s@,;<>()]{2,}$/.test(address)) throw new Error(t('{address} is not a valid email address.', { address: `"${address}"` }));
+      if (seen.has(address.toLowerCase())) throw new Error(t('{address} is listed more than once.', { address: `"${address}"` }));
+      seen.add(address.toLowerCase());
+    }
+    if (list.length > 10) throw new Error(t('Use at most {max} addresses (you entered {count}).', { max: '10', count: String(list.length) }));
+    values.ALERT_EMAIL_TO = list.join(', ');
+  }
+  if (values.FB_PAGE_ID &&!/^\d+$/.test(values.FB_PAGE_ID)) throw new Error(t('The Facebook page ID should contain only numbers.'));
   if (values.IG_USER_ID && !/^\d+$/.test(values.IG_USER_ID)) throw new Error(t('The Instagram account ID should contain only numbers.'));
   return values;
 }

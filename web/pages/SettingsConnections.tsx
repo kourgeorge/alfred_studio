@@ -178,7 +178,9 @@ function EmailTest(): ReactElement {
     setBusy(true); setResult(null);
     try {
       const r = await sendTestEmail(document.documentElement.lang === 'he' ? 'he' : 'en');
-      setResult(r.ok ? { ok: true, text: t('Test email sent to {to}.', { to: r.to ?? '' }) } : { ok: false, text: t(sourceMessage(r.error ?? '')) });
+      const refused = (r.refused ?? []).map(x => x.address).join(', ');
+      const sentText = t('Test email sent to {to}.', { to: r.to ?? '' }) + (refused ? ' ' + t('Not sent to: {refused}.', { refused }) : '');
+      setResult(r.ok ? { ok: true, text: sentText } : { ok: false, text: t(sourceMessage(r.error ?? '')) });
     } catch (failure) { setResult({ ok: false, text: explainError(failure).message }); }
     setBusy(false);
   }
@@ -248,7 +250,7 @@ export function Connections({ section, secretNames, secretsLoaded, secretsError 
   const address = (id: string, name: string, label: string, placeholder: string): ReactElement => (
     <>
       <label htmlFor={id}>{label}</label>
-      <input id={id} name={name} type="email" dir="ltr" value={typed[name] ?? revealed[name] ?? ''} placeholder={placeholder} autoComplete="off" disabled={blocked}
+      <input id={id} name={name} type={name === 'ALERT_EMAIL_TO' ? 'text' : 'email'} dir="ltr" value={typed[name] ?? revealed[name] ?? ''} placeholder={placeholder} autoComplete="off" disabled={blocked}
         onChange={e => setTyped(prev => ({ ...prev, [name]: e.target.value }))} />
     </>);
 
@@ -306,6 +308,7 @@ export function Connections({ section, secretNames, secretsLoaded, secretsError 
             {secret('gmail-password', 'GMAIL_APP_PASSWORD', t('Gmail app password'), t('Paste a new Gmail app password'))}
             <p className="field-hint">{t('Make an app password in your Google account (Security → 2-Step Verification → App passwords). Your normal Gmail password will not work.')}</p>
             {address('alert-email-to', 'ALERT_EMAIL_TO', t('Send alerts to'), t('Same as the Gmail address'))}
+            <p className="field-hint">{t('Several addresses: separate them with a comma or a new line (up to 10).')}</p>
             <EmailTest /></section>}
           <div id="settings-error" className="form-error" role="alert">{error ? error : t(sourceMessage(secretsError))}</div>
           <div className="settings-save"><span><Icon name="lock" /> {t('Blank fields keep existing values.')}</span>
