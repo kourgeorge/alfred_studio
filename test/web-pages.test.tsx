@@ -333,4 +333,45 @@ describe('weekly calendar', () => {
     const { container } = inStudio(fakeStudio(state), <SchedulePage />);
     expect(container.querySelector('.week-panel')!.compareDocumentPosition(container.querySelector('.schedules-list')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
+
+  it('starts on Sunday, keeps Monday schedules on Monday, shows dates and marks today', () => {
+    const state = demoState();
+    state.schedules = [{ ...state.schedules[0]!, enabled: true, days: [0], name: 'Monday only' }];
+    const { container } = inStudio(fakeStudio(state), <SchedulePage />);
+    const columns = Array.from(container.querySelectorAll('.week-day'));
+    expect(columns).toHaveLength(7);
+    expect(columns[0]!.getAttribute('data-weekday')).toBe('0');
+    expect(columns[0]!.querySelector('.week-day-label b')!.textContent).toBe('Sun');
+    const monday = columns[1]!;
+    expect(monday.querySelector('.week-day-label b')!.textContent).toBe('Mon');
+    expect(monday.querySelector('.week-event strong')!.textContent).toBe('Monday only');
+    expect(container.querySelectorAll('.week-day:not([data-weekday="1"]) .week-event:not(.one-time)')).toHaveLength(0);
+    columns.forEach(c => expect(c.querySelector('.week-date')!.textContent).toMatch(/\d/));
+    expect(container.querySelectorAll('.week-day.today')).toHaveLength(1);
+    expect(container.querySelector('.week-day.today .today-mark')!.textContent).toContain('Today');
+  });
+
+  it('saves Monday as day number 0', async () => {
+    const studio = fakeStudio(demoState());
+    inStudio(studio, <ScheduleForm />);
+    fireEvent.change(screen.getByLabelText('Schedule name'), { target: { value: 'Monday post' } });
+    for (const day of ['Tue', 'Wed', 'Thu', 'Fri']) fireEvent.click(screen.getByLabelText(day));
+    fireEvent.click(screen.getByRole('button', { name: /Save schedule/ }));
+    await waitFor(() => expect(studio.command).toHaveBeenCalledWith(expect.objectContaining({ schedule: expect.objectContaining({ days: [0] }) }), expect.anything(), expect.anything()));
+  });
+
+  it('shows a one-time post scheduled 2 days ahead on its day and time, and opens it', () => {
+    const state = demoState();
+    const when = new Date(Date.now() + 2 * 86400000);
+    state.drafts = [{ ...state.drafts[0]!, id: 'once', status: 'scheduled', scheduled_at: when.toISOString() }];
+    const studio = fakeStudio(state);
+    const { container } = inStudio(studio, <Overview />);
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem', year: 'numeric', month: '2-digit', day: '2-digit' }).format(when);
+    const clock = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(when);
+    const event = container.querySelector(`.week-day[data-date="${parts}"] .week-event.one-time`)!;
+    expect(event).not.toBeNull();
+    expect(event.textContent).toContain(clock);
+    fireEvent.click(event);
+    expect(studio.openDraft).toHaveBeenCalledWith('once');
+  });
 });

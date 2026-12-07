@@ -9,6 +9,10 @@ export const editable = (draft: Draft | undefined | null): boolean =>
 let displayZone = 'Asia/Jerusalem';
 /** The studio timezone every shown time uses. Set by Layout before the pages draw. */
 export const setDisplayZone = (zone: string): void => { displayZone = zone || 'Asia/Jerusalem'; };
+export const studioZone = (): string => displayZone;
+/** The clock time (HH:MM) of a moment in the studio timezone. */
+export const formatClock = (value: string | Date): string =>
+  new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: displayZone }).format(new Date(value));
 export const formatDate = (value: string | Date | null | undefined): string =>
   value ? new Intl.DateTimeFormat(locale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: displayZone }).format(new Date(value)) : '—';
 

@@ -46,6 +46,7 @@ html[lang="ar"] { font-family: Tahoma, Arial, sans-serif; }
 [dir="rtl"] .workspace { margin-left: 0; }
 [dir="rtl"] .week-day { border-left: 0; padding-left: 0; }
 [dir="rtl"] .week-day:first-child { border-right: 0; }
+[dir="rtl"] .week-event.one-time { text-align: right; }
 [dir="rtl"] .settings-views { width: auto; max-width: 100%; }
 [dir="rtl"] .day-picker span { line-height: 1.5; }
 [dir="rtl"] .icon-directional { transform: scaleX(-1); }

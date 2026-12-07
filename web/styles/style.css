@@ -4057,3 +4057,12 @@ and the Source pickers. */
 .regenerate-caption{margin:12px 0}
 .regenerate-caption input{width:100%;margin:4px 0 8px}
 .regenerate-actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+
+/* Weekly calendar: dates, today, one-time posts */
+.week-day-label { flex-wrap: wrap; gap: 2px 6px; }
+.week-day-label .week-date { font-style: normal; flex: 1 1 100%; order: 3; font-size: var(--fs-xs); text-transform: none; letter-spacing: 0; }
+.week-day.today { background: rgba(120, 160, 90, .09); border-radius: var(--radius-md); }
+.week-day.today .week-day-label, .week-day.today .week-day-label b { font-weight: 700; }
+.week-event.one-time { border: 1px dashed currentColor; background: transparent; }
+.week-event.one-time .draft-thumb { width: 22px; height: 22px; flex: none; }
+.week-event.one-time .draft-thumb img { width: 100%; height: 100%; object-fit: cover; }
