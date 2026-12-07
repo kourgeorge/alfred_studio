@@ -154,6 +154,43 @@ export function RetryNetworkButtons({ draft, disabled }: { draft: Draft; disable
   );
 }
 
+/** "Ready to post" or the list of problems from the last check, with a button to check now. */
+export function ReadyCheck({ draft, disabled }: { draft: Draft; disabled: boolean }): ReactElement | null {
+  const { command } = useStudio();
+  if (!['draft', 'scheduled', 'failed'].includes(draft.status)) return null;
+  const check = draft.precheck;
+  return (
+    <div className="ready-check" data-ready={check ? String(check.ok) : 'unknown'}>
+      {check?.ok && <p className="field-hint" data-state="ready"><Icon name="check" /> {t('Ready to post')} <small>({formatDate(check.at)})</small></p>}
+      {check && !check.ok && (
+        <div className="form-error" data-state="problems"><strong>{t('Problems found')}</strong>
+          <ul>{(check.problems ?? []).map(problem => <li key={problem}>{t(sourceMessage(problem))}</li>)}</ul></div>)}
+      <button type="button" className="text-link" data-action="check-ready" disabled={disabled}
+        onClick={() => void command({ action: 'check_ready', draft_id: draft.id }, t('Checking the post…'), t('Check finished'))}>
+        <Icon name="refresh" /> {t('Check the post')}</button>
+    </div>
+  );
+}
+
+/** What happened to this post, newest first. */
+export function PostHistory({ draft }: { draft: Draft }): ReactElement | null {
+  const events = [...(draft.history ?? [])].reverse();
+  if (!events.length) return null;
+  return (
+    <section className="post-history" aria-label={t('History')}>
+      <h3>{t('History')}</h3>
+      <ol>{events.map((event, index) => {
+        const href = sourceUrl(event.url);
+        return (
+          <li key={`${event.at}-${index}`} data-kind={event.kind}>
+            <time dateTime={event.at}>{formatDate(event.at)}</time> <span>{t(sourceMessage(event.text))}</span>
+            {href && <>{' '}<a className="text-link" href={href} target="_blank" rel="noopener noreferrer">{t('Open')}</a></>}
+          </li>);
+      })}</ol>
+    </section>
+  );
+}
+
 const statNumber = (value: number | undefined): string => value == null ? '–' : new Intl.NumberFormat(locale()).format(value);
 
 /** Likes, comments and reach of a published Instagram post, or a note when the permission is missing. */

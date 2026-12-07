@@ -1,6 +1,6 @@
 // Demo mode: sample content and a small copy of the server's rules, so every page can be tried
 // without a server. Nothing here is sent anywhere.
-import type { Draft, PostFormat, PostType, Schedule, Source, SourceKind, State } from '../../lib/state.ts';
+import { addHistory, type Draft, type PostFormat, type PostType, type Schedule, type Source, type SourceKind, type State } from '../../lib/state.ts';
 import defaultPrompts from '../../config/prompts.json' with { type: 'json' };
 import { BUILT_IN, DUPLICATE_ERROR, POST_TYPE_NAME_ERROR as NAME_ERROR, SOURCE_NAME_ERROR, folderLink, parseDriveFolder, postTypeList, schedulesUsingPostType, schedulesUsingSource, sourceList } from './postTypes.ts';
 import { dueTasks, inZone } from './utils.ts';
@@ -40,6 +40,11 @@ export function demoState(): State {
   const published: Draft = { ...photo, id: 'demo-published', status: 'published', published_at: ago(1),
     source: { ...photo.source, name: 'Small habits. Safer roads.' },
     // Sample of a post sent to both networks, with its own Instagram result.
+    history: [
+      { at: ago(2), kind: 'created', text: 'Post created.' },
+      { at: ago(1), kind: 'checks_passed', text: 'Checks passed: ready to post.' },
+      { at: ago(1), kind: 'confirmed', text: 'Confirmed live on Facebook.', network: 'facebook' },
+    ],
     targets: ['facebook', 'instagram'], instagram: { status: 'published', id: 'demo-instagram',
       stats: { like_count: 42, comments_count: 7, reach: 1280, views: 1530, saved: 9, shares: 5, fetched_at: ago(0) } } };
   const schedules: Schedule[] = [
@@ -254,6 +259,10 @@ export function demoCommand(state: State, command: DemoCommand): string | undefi
         draft.instagram = draft.type === 'news' ? { status: 'skipped', reason: 'link' } : { status: 'published', id: `demo-instagram-${draft.id}` };
       result = draft.id; break;
     }
+    case 'check_ready':
+      addHistory(draft, new Date().toISOString(), 'checks_passed', 'Checks passed: ready to post.');
+      draft.precheck = { key: 'demo', ok: true, at: new Date().toISOString() };
+      break;
     case 'regenerate_caption': {
       if (draft.type === 'news') throw new Error('News captions are written from the story. Create a new news draft for another caption.');
       const hint = String(command.hint ?? '').trim();

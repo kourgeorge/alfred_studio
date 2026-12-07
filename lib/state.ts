@@ -56,6 +56,25 @@ export interface NewsSource {
 /** `key` is the "already used" key; the rest depends on the kind of source. */
 export type DraftSource = { key?: string } & Partial<DriveSource & QuestionSource & UploadSource & NewsSource>;
 
+/** One line in a post's history. Kept short: only the last HISTORY_LIMIT events are saved. */
+export interface HistoryEvent {
+  at: IsoTime;
+  kind: string;
+  text: string;
+  attempt_id?: string | null;
+  network?: Network | null;
+  url?: string | null;
+}
+export const HISTORY_LIMIT = 50;
+
+/** Add one event to a draft's history (oldest first, newest last), keeping only the last HISTORY_LIMIT. */
+export function addHistory(draft: Record<string, any>, at: IsoTime, kind: string, text: string,
+  extra: { attempt_id?: string | null; network?: Network | null; url?: string | null } = {}): void {
+  const event: HistoryEvent = { at, kind, text: String(text).slice(0, 300) };
+  for (const key of ['attempt_id', 'network', 'url'] as const) if (extra[key]) (event as any)[key] = extra[key];
+  draft.history = [...(Array.isArray(draft.history) ? draft.history : []), event].slice(-HISTORY_LIMIT);
+}
+
 export interface Draft {
   id: string;
   type: PostFormat;
@@ -86,6 +105,9 @@ export interface Draft {
   facebook_link_pending?: boolean;
   missed_run_id?: string | null;
   instagram?: InstagramResult;
+  history?: HistoryEvent[];
+  /** The last pre-publish check of a scheduled post: which version of it, and how it went. */
+  precheck?: { key: string; ok: boolean; at: IsoTime; problems?: string[] };
 }
 
 export interface Schedule {
@@ -232,7 +254,7 @@ export const ACTIONS = [
   'save_source', 'delete_source', 'save_post_type', 'delete_post_type', 'check_connection',
   'test_openai', 'refresh_stats', 'save_studio', 'set_pause_all', 'regenerate_caption',
   'check_facebook', 'mark_published', 'retry_facebook', 'check_processing', 'mark_live', 'mark_processing_failed',
-  'retry_network',
+  'retry_network', 'check_ready',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -364,6 +386,9 @@ export function validateCommand(input: unknown): Command {
     if (!NETWORKS.includes(command.network as Network)) fail('Choose Facebook or Instagram.');
     if (command.alone !== undefined && typeof command.alone !== 'boolean') fail('Invalid studio command.');
   }
+  // Run the pre-publish checks on one draft (nothing is posted).
+  if (action === 'check_ready' && (!isText(command.draft_id) || !command.draft_id || command.draft_id.length > 150))
+    fail('Choose a draft.');
   // Commands approved in the Telegram bot report back to that chat when they finish.
   if (command.notify_chat_id !== undefined && (!isText(command.notify_chat_id) || !/^-?\d{1,20}$/.test(command.notify_chat_id)))
     fail('Invalid studio command.');
@@ -491,3 +516,106 @@ export function retryableNetworks(draft: Draft): Network[] {
   if (!part) return [];
   return part.other.filter(item => item.network !== 'instagram' || draft.type !== 'news').map(item => item.network);
 }
+
+// ---- Checks before a post goes out ----
+// Plain-English problems for one draft; an empty list means "Ready to post". Nothing here uses the network.
+type Json = Record<string, any>;
+
+export const INSTAGRAM_CAPTION_LIMIT = 2200;
+export const FACEBOOK_CAPTION_LIMIT = 63206;
+export const INSTAGRAM_HASHTAG_LIMIT = 30;
+const MB = 1024 * 1024;
+/** Biggest file each network takes, per kind of media. */
+export const MEDIA_LIMITS: Record<Network, Record<'image' | 'video', number>> = {
+  facebook: { image: 10 * MB, video: 1024 * MB },
+  instagram: { image: 8 * MB, video: 300 * MB },
+};
+const NAME: Record<Network, string> = { facebook: 'Facebook', instagram: 'Instagram' };
+const mb = (bytes: number): string => `${Math.round(bytes / MB)} MB`;
+
+/** How many characters, counting a letter outside the basic range once (like the rest of the studio). */
+const length = (text: string): number => [...text].length;
+
+/** Caption length, hashtag count and links, for the networks the post goes to. */
+export function captionProblems(draft: Json, targets: Network[]): string[] {
+  const out: string[] = [];
+  const shared = String(draft.text ?? '');
+  const forInstagram = String(draft.instagram_text || draft.text || '');
+  if (!shared.trim()) out.push('The caption is empty.');
+  if (targets.includes('facebook') && length(shared) > FACEBOOK_CAPTION_LIMIT)
+    out.push(`The caption is too long for Facebook (${length(shared)} characters; the limit is ${FACEBOOK_CAPTION_LIMIT.toLocaleString('en-US')}).`);
+  if (targets.includes('instagram') && draft.type !== 'news') {
+    if (length(forInstagram) > INSTAGRAM_CAPTION_LIMIT)
+      out.push(`The caption is too long for Instagram (${length(forInstagram)} characters; the limit is 2,200).`);
+    const tags = forInstagram.match(/(^|\s)#[\p{L}\p{N}_]+/gu)?.length ?? 0;
+    if (tags > INSTAGRAM_HASHTAG_LIMIT)
+      out.push(`The caption has too many hashtags for Instagram (${tags}; the limit is ${INSTAGRAM_HASHTAG_LIMIT}).`);
+  }
+  for (const text of new Set([shared, ...(targets.includes('instagram') ? [forInstagram] : [])])) {
+    for (const found of text.match(/\bhttps?:\/\/\S*/gi) ?? []) {
+      const cleaned = found.replace(/[.,;:!?)\]}'"]+$/, '');
+      let good = false;
+      try {
+        const url = new URL(cleaned);
+        good = /^[^.]+(\.[^.]+)+$/.test(url.hostname) || url.hostname === 'localhost';
+      } catch { good = false; }
+      if (!good) out.push(`A link in the caption does not look valid: ${cleaned.slice(0, 80)}`);
+    }
+  }
+  return [...new Set(out)];
+}
+
+/** Size and format of the media file for each network. `format` tells what a picture's bytes really are. */
+export function mediaProblems(draft: Json, data: Uint8Array, targets: Network[],
+  format: (data: Uint8Array) => string | null): string[] {
+  if (draft.type === 'news') return []; // A link post has no file.
+  const out: string[] = [];
+  if (!data.length) return ['The photo or video file is empty.'];
+  const kind: 'image' | 'video' = draft.type === 'video' ? 'video' : 'image';
+  // Pictures and videos were already opened when they were chosen or uploaded; here only what is
+  // clearly wrong is refused. Files under 32 bytes are too small to read a signature from.
+  const mime = String(draft.source?.mime ?? '');
+  if (mime && !['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/quicktime'].includes(mime))
+    out.push(`The file type ${mime} cannot be posted. Use JPG, PNG, WebP, MP4 or MOV.`);
+  if (kind === 'image') {
+    if (format(data) === 'animated') out.push('The photo is animated; choose a still JPG, PNG or WebP picture.');
+  } else if (data.length >= 32) {
+    const brand = new TextDecoder('latin1').decode(data.subarray(4, 8));
+    if (brand !== 'ftyp') out.push('The video is not a valid MP4 or MOV file.');
+  }
+  for (const network of targets) {
+    if (network === 'instagram' && draft.type === 'news') continue;
+    const limit = MEDIA_LIMITS[network][kind];
+    if (data.length > limit)
+      out.push(`The ${kind === 'video' ? 'video' : 'photo'} is too big for ${NAME[network]} (${mb(data.length)}; the limit is ${mb(limit)}).`);
+  }
+  return out;
+}
+
+const KEY_TEXT: Record<string, string> = {
+  token_missing: 'The Facebook page key is not saved. Add it in Settings.',
+  token_expired: 'The Facebook page key has expired. Make a new one and save it in Settings.',
+  token_invalid: 'The Facebook page key does not work. Make a new one and save it in Settings.',
+  page_id_missing: 'The Facebook page ID is not saved. Add it in Settings.',
+  page_no_access: 'The Facebook key cannot reach your page. Check the page ID and the key in Settings.',
+  ig_id_missing: 'The Instagram account ID is not saved. Add it in Settings.',
+  ig_not_linked: 'Your Facebook page is not linked to an Instagram business account.',
+  ig_mismatch: 'The Instagram account in Settings is not the one linked to your Facebook page.',
+};
+
+/** Problems found in a connection check, only for the networks this post goes to. */
+export function keyProblems(checks: Json[], targets: Network[]): string[] {
+  const out: string[] = [];
+  for (const check of checks) {
+    if (check.ok !== false || check.optional) continue;
+    const network = check.network as Network;
+    if (!targets.includes(network)) continue;
+    if (check.id === 'permission')
+      out.push(`${NAME[network]} is missing the "${String(check.permission)}" permission. Make a new key with it.`);
+    else out.push(KEY_TEXT[String(check.id)] ?? `The ${NAME[network]} connection has a problem (${String(check.id)}).`);
+  }
+  return [...new Set(out)];
+}
+
+export interface Readiness { ready: boolean; problems: string[] }
+export const readiness = (problems: string[]): Readiness => ({ ready: problems.length === 0, problems });

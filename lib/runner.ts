@@ -50,10 +50,10 @@ export class Runner {
   private timer: ReturnType<typeof setInterval> | null = null;
   private tail: Promise<void> = Promise.resolve();
   private waiting = 0;
-  private studio: Pick<Studio, 'command' | 'tick'> & Partial<Pick<Studio, 'recoverStuck'>>;
+  private studio: Pick<Studio, 'command' | 'tick'> & Partial<Pick<Studio, 'recoverStuck' | 'precheckScheduled'>>;
   private store: RunnerStore;
 
-  constructor(studio: Pick<Studio, 'command' | 'tick'> & Partial<Pick<Studio, 'recoverStuck'>>, store: RunnerStore, options: RunnerOptions = {}) {
+  constructor(studio: Pick<Studio, 'command' | 'tick'> & Partial<Pick<Studio, 'recoverStuck' | 'precheckScheduled'>>, store: RunnerStore, options: RunnerOptions = {}) {
     this.studio = studio;
     this.store = store;
     this.env = options.env ?? (() => process.env);
@@ -158,6 +158,12 @@ export class Runner {
         if (await this.studio.recoverStuck?.(now)) await this.alertSafely();
       } catch {
         this.log('Recovery check failed.');
+      }
+      // Scheduled posts that go out within the hour: check them now, so a problem is known in time (never throws).
+      try {
+        if (await this.studio.precheckScheduled?.(now)) await this.alertSafely();
+      } catch {
+        this.log('Pre-publish check failed.');
       }
       let due = false;
       try {

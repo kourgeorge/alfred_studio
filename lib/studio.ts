@@ -13,7 +13,8 @@ import * as content from './openai.ts';
 import { captionPrompt, hintPrompt, schedulePrompt, instagramLinesPrompt, openaiModels, saveModel, type ModelsApi, instagramCaptionText, applyModel } from './openai.ts';
 import { RunError, safeError, UserError, isInt, parseIso, pyLen, pyStr, pyStrip, decoder, sha256Hex, readLimited } from './util.ts';
 import { captureMissed, findMissed, remember, runId, deletePostType, postTypeList, postTypePrompt, resolvePostType, savePostType, syncFormatPrompt, POST_TYPE_ERROR, SOURCE_ERROR, TYPES, draftTargets, dueSlot, parseFuture, validateSchedule, validateTargets, deleteSource, folderFor, resolveSource, saveSource, sourceList } from './schedule.ts';
-import { networkStates, type Draft } from './state.ts';
+import { networkStates, addHistory, captionProblems, mediaProblems, keyProblems, readiness, type Readiness, type Draft, type Network } from './state.ts';
+import { sendAlert } from './alerts.ts';
 import { Google, questionsWithImages, questionKey } from './google.ts';
 import * as images from './images.ts';
 import { NewsService, publicUrl } from './news.ts';
@@ -50,7 +51,14 @@ export interface StudioOptions {
   checkConnection?: typeof realCheckConnection;
   /** The environment the OpenAI model calls read their key from. */
   env?: () => Env;
+  /** Check the Facebook (and Instagram) key before every publish. Off unless asked; createStudio turns it on. */
+  keyCheck?: boolean;
+  /** Tell the owner something (a scheduled post that will not go out). Never throws. */
+  alert?: (text: string, links: string[]) => Promise<void>;
 }
+
+/** Scheduled posts are checked this long before their time. */
+export const PRECHECK_AHEAD = 60 * 60 * 1000;
 
 const has = (object: Json, key: string): boolean => Object.hasOwn(object, key);
 const errorName = (error: unknown): string => (error instanceof Error ? error.name : typeof error);
@@ -80,7 +88,9 @@ export function editDraft(state: Json, command: Json, check = true): Json {
   if (command.revision !== draft.revision) throw new UserError('This draft changed in another session. Refresh before editing.');
   const text = pyStrip(has(command, 'text') ? pyStr(command.text) : draft.text);
   if (!text || pyLen(text) > 12000) throw new UserError('The caption must contain 1–12,000 characters.');
+  const changed = text !== draft.text;
   Object.assign(draft, { text, revision: draft.revision + 1, error: null });
+  if (changed && command.quiet !== true) addHistory(draft, nowIso(), 'caption_edited', 'Caption edited.');
   if (has(command, 'instagram_text')) {
     // A separate Instagram caption; empty or missing means the shared caption is used.
     const value = command.instagram_text;
@@ -111,6 +121,8 @@ export class Studio {
   private checkConnection: typeof realCheckConnection;
   private store: StudioStore;
   private mediaFactory: () => StudioMedia | Promise<StudioMedia>;
+  private keyCheck: boolean;
+  private alertOwner: (text: string, links: string[]) => Promise<void>;
 
   /** Drafts being published by this process right now. */
   private active = new Set<string>();
@@ -122,6 +134,97 @@ export class Studio {
     this.log = options.log ?? ((text: string) => console.log(text));
     this.models = options.models ?? openaiModels(options.env ?? (() => process.env));
     this.checkConnection = options.checkConnection ?? realCheckConnection;
+    this.keyCheck = options.keyCheck === true;
+    this.alertOwner = options.alert ?? (async () => {});
+  }
+
+  /** Add a line to one draft's history. Never throws: history is a note, not part of posting. */
+  private async note(draftId: unknown, kind: string, text: string,
+    extra: { attempt_id?: string | null; network?: Network | null; url?: string | null } = {}): Promise<void> {
+    try {
+      await this.store.change((state: Json) => {
+        const item = (state.drafts as Json[]).find(d => d.id === draftId);
+        if (item) addHistory(item, nowIso(this.clock()), kind, text, extra);
+      });
+    } catch { /* The history is optional. */ }
+  }
+
+  /**
+   * Everything that must be true before this post goes out: the caption, the key, the media file.
+   * Plain problems only; nothing is posted. `data` is the file when it could be read.
+   */
+  private async checkReady(media: StudioMedia, draft: Json): Promise<Readiness & { data: Uint8Array | null }> {
+    const targets = draftTargets(draft) as Network[];
+    const problems = captionProblems(draft, targets);
+    if (this.keyCheck) {
+      try {
+        const config = media.config;
+        if (!config) throw new Error('No settings.');
+        const result = await this.checkConnection(config, { instagram: targets.includes('instagram') } as any);
+        problems.push(...keyProblems(result.checks as Json[], targets));
+      } catch {
+        problems.push('The Facebook connection could not be checked. Test the connection in Settings.');
+      }
+    }
+    let data: Uint8Array | null = null;
+    try {
+      data = await media.download(draft);
+    } catch (error) {
+      problems.push(`Could not read the photo or video. Check the original file and generate a fresh draft if it changed. (${safeError(error)})`);
+    }
+    if (data) problems.push(...mediaProblems(draft, data, targets, imageFormat));
+    return { ...readiness(problems), data };
+  }
+
+  /** The "Ready to post" answer for one draft. Saves the result in its history; posts nothing. */
+  private async checkReadyCommand(command: Json): Promise<unknown> {
+    const { state } = await this.store.read();
+    const draft = findDraft(state, command.draft_id);
+    await this.step('Checking the post…');
+    const result = await this.checkReady(await this.getMedia(), draft);
+    await this.note(draft.id, result.ready ? 'checks_passed' : 'checks_failed',
+      result.ready ? 'Checks passed: ready to post.' : `Checks failed: ${result.problems.join(' ')}`);
+    return { ready: result.ready, problems: result.problems };
+  }
+
+  /**
+   * Check scheduled posts that go out within the next hour, once per version of the post. A post that
+   * would be refused alerts the owner now, while there is still time to fix it. Never throws.
+   */
+  async precheckScheduled(now: Date = this.clock()): Promise<number> {
+    let checked = 0;
+    try {
+      const { state } = await this.store.read();
+      for (const draft of state.drafts as Json[]) {
+        if (draft.status !== 'scheduled') continue;
+        const at = parseIso(draft.scheduled_at)?.date;
+        if (!at || +at - +now > PRECHECK_AHEAD) continue;
+        const key = `${draft.revision}:${String(draft.scheduled_at)}`;
+        if (draft.precheck?.key === key) continue;
+        let result: Readiness;
+        try {
+          result = await this.checkReady(await this.getMedia(), draft);
+        } catch { continue; }
+        checked++;
+        await this.store.change((s: Json) => {
+          const item = findDraft(s, draft.id);
+          if (item.status !== 'scheduled') return;
+          item.precheck = { key, ok: result.ready, at: nowIso(now), ...(result.ready ? {} : { problems: result.problems }) };
+          addHistory(item, nowIso(now), result.ready ? 'checks_passed' : 'checks_failed',
+            result.ready ? 'Checked ahead of time: ready to post.' : `Checked ahead of time, will not post: ${result.problems.join(' ')}`);
+          if (!result.ready) addHistory(item, nowIso(now), 'alert', 'Alert sent: this post has a problem.');
+        });
+        if (!result.ready) {
+          try {
+            await this.alertOwner(`A scheduled post will not go out as planned (${draft.id}), due ${String(draft.scheduled_at)}.\n`
+              + `Problems: ${result.problems.join(' ')}\nWhat to do: open the post in the studio and fix this before its time.`, []);
+          } catch { /* An alert never stops the check. */ }
+        }
+      }
+    } catch (error) {
+      this.log(`Pre-publish check skipped (${errorName(error)}).`);
+    }
+    return checked;
   }
 
   private requests = new AsyncLocalStorage<string>();
@@ -201,6 +304,8 @@ export class Studio {
       await this.step('Writing the Instagram caption…');
       draft.instagram_text = await (await this.getMedia()).instagramCaption(type, draft.text, igCaption.lines);
     }
+    addHistory(draft, draft.created_at, 'created', o.uploadId ? 'Post created from your upload.' : 'Post created.');
+    addHistory(draft, draft.created_at, 'caption_generated', 'Caption written.');
     return this.store.change((current: Json) => {
       if (!(current.drafts as Json[]).some(d => d.id === draftId)) current.drafts.unshift(draft);
       return draftId;
@@ -226,6 +331,8 @@ export class Studio {
       const draft: Json = { id: draftId, type: postType, status: date ? 'scheduled' : 'draft', revision: 1,
         created_at: nowIso(this.clock()), schedule_id: null, caption_style: 'default', scheduled_at: date, ...prepared };
       if (targets?.length) draft.targets = targets;
+      addHistory(draft, draft.created_at, 'created', 'Post created from the Telegram bot.');
+      if (date) addHistory(draft, draft.created_at, 'scheduled', `Scheduled for ${String(date)}.`);
       await this.store.change((current: Json) => {
         if (!(current.drafts as Json[]).some(d => d.id === draftId)) current.drafts.unshift(draft);
       });
@@ -254,7 +361,11 @@ export class Studio {
     prompt = hintPrompt(draft.type, prompt, command.hint);
     await this.step('Writing a new caption…');
     const text = await (await this.getMedia()).regenerateText(draft, prompt);
-    return this.store.change((current: Json) => editDraft(current, { draft_id: draft.id, revision: command.revision, text }).id);
+    return this.store.change((current: Json) => {
+      const item = editDraft(current, { draft_id: draft.id, revision: command.revision, text, quiet: true });
+      addHistory(item, nowIso(this.clock()), 'caption_generated', 'A new caption was written.');
+      return item.id;
+    });
   }
 
   /** Swap a draft's photo or video for an upload, saving the caption sent with it. */
@@ -281,6 +392,7 @@ export class Studio {
     const draft: Json = await this.store.change((state: Json) => {
       const item = editDraft(state, command);
       retry = Boolean(item.sent_at); // An earlier attempt may have reached the network.
+      if (retry) addHistory(item, nowIso(this.clock()), 'retry', 'Trying again after an earlier attempt.', { attempt_id: attempt });
       Object.assign(item, { status: 'preparing', scheduled_at: null, attempt_id: command.id, stage_at: nowIso(this.clock()) });
       return structuredClone(item);
     });
@@ -294,17 +406,19 @@ export class Studio {
 
   private async publishAttempt(draft: Json, attempt: string, retry: boolean): Promise<string> {
     const media = await this.getMedia();
-    await this.step('Checking the photo or video…');
-    // Download and verify before entering the potentially ambiguous API phase.
-    let data: Uint8Array;
-    try {
-      data = await media.download(draft);
-    } catch (error) {
-      await this.store.change((state: Json) => Object.assign(findDraft(state, draft.id), {
-        status: 'failed',
-        error: 'Could not verify the source media. Check the original file and generate a fresh draft if it changed.' }));
-      throw error;
-    }
+    await this.step('Checking the post is ready…');
+    // Check everything and read the file before entering the potentially ambiguous API phase.
+    const ready = await this.checkReady(media, draft);
+    const at = nowIso(this.clock());
+    await this.store.change((state: Json) => {
+      const item = findDraft(state, draft.id);
+      if (ready.ready) { addHistory(item, at, 'checks_passed', 'Checks passed: ready to post.', { attempt_id: attempt }); return; }
+      const reason = ready.problems.join(' ');
+      Object.assign(item, { status: 'failed', error: reason, error_detail: null });
+      addHistory(item, at, 'checks_failed', `Checks failed, nothing was sent: ${reason}`, { attempt_id: attempt });
+    });
+    if (!ready.ready || !ready.data) throw new UserError(ready.problems.join(' ') || 'This post is not ready.');
+    const data: Uint8Array = ready.data;
     const targets = draftTargets(draft);
     let facebookDone = false;
     // A post that was sent before may already be on the page: look first, so it is never posted twice.
@@ -314,6 +428,7 @@ export class Studio {
       if (!facebookDone) item.status = 'publishing';
       item.stage_at = nowIso(this.clock());
       item.sent_at = nowIso(this.clock());
+      addHistory(item, nowIso(this.clock()), 'sent', `Sent to ${targets.map(n => (n === 'instagram' ? 'Instagram' : 'Facebook')).join(' and ')}.`, { attempt_id: attempt });
     });
     this.log(`[attempt ${attempt}] Publishing draft ${draft.id}.`);
     if (targets.includes('facebook') && !facebookDone) {
@@ -390,6 +505,7 @@ export class Studio {
       item.instagram = { ...(item.instagram ?? {}), status: 'published', id: post.id, url: post.url, error: null, reason: null,
         confirmed_at: nowIso(this.clock()), link_pending: false };
       delete item.instagram.media_token;
+      addHistory(item, nowIso(this.clock()), 'confirmed', 'Found on Instagram: confirmed live.', { network: 'instagram', url: post.url });
       if (!alone) return;
       Object.assign(item, { status: 'published', published_at: nowIso(this.clock()), error: null, error_detail: null });
       markPosted(state, item);
@@ -483,15 +599,21 @@ export class Studio {
       const reason = safeError(error);
       this.log(`[attempt ${attempt || draft.attempt_id}] Facebook publish for draft ${draft.id} ${refused ? 'was refused' : 'is unconfirmed'}: ${reason}`);
       if (refused) {
-        await this.store.change((state: Json) => Object.assign(findDraft(state, draft.id), { status: 'failed', error: reason }));
+        await this.store.change((state: Json) => {
+          const item = Object.assign(findDraft(state, draft.id), { status: 'failed', error: reason });
+          addHistory(item, nowIso(this.clock()), 'facebook_answer', `Facebook refused the post: ${reason}`, { attempt_id: attempt || draft.attempt_id, network: 'facebook' });
+        });
       } else {
         const extra = instagramNext ? { instagram: { status: 'skipped', reason: 'facebook_uncertain' } } : {};
-        await this.store.change((state: Json) => Object.assign(findDraft(state, draft.id), {
-          status: 'uncertain',
-          uncertain_at: nowIso(this.clock()),
-          error: UNCERTAIN_FB,
-          error_detail: reason,
-          ...extra }));
+        await this.store.change((state: Json) => {
+          const item = Object.assign(findDraft(state, draft.id), {
+            status: 'uncertain',
+            uncertain_at: nowIso(this.clock()),
+            error: UNCERTAIN_FB,
+            error_detail: reason,
+            ...extra });
+          addHistory(item, nowIso(this.clock()), 'facebook_answer', `Facebook did not answer clearly: ${reason}`, { attempt_id: attempt || draft.attempt_id, network: 'facebook' });
+        });
       }
       throw error;
     }
@@ -506,6 +628,7 @@ export class Studio {
       Object.assign(item, { status: isVideo ? 'processing' : 'published', published_at: nowIso(this.clock()),
         facebook_id: id, facebook_url: null, facebook_confirmed_at: null, facebook_link_pending: !isVideo,
         ...(isVideo ? { processing_since: nowIso(this.clock()) } : {}) });
+      addHistory(item, nowIso(this.clock()), 'facebook_answer', `Facebook accepted the post (id ${id}).`, { attempt_id: attempt || draft.attempt_id, network: 'facebook' });
       markPosted(state, item);
     });
     if (!isVideo) await this.confirmFacebookLink(draft.id);
@@ -522,6 +645,7 @@ export class Studio {
         const item = findDraft(current, draftId);
         Object.assign(item, { facebook_url: read.url, facebook_confirmed_at: nowIso(this.clock()), facebook_link_pending: false,
           ...(created ? { published_at: nowIso(created) } : {}) });
+        addHistory(item, nowIso(this.clock()), 'confirmed', 'Confirmed live on Facebook.', { network: 'facebook', url: read.url });
       });
       return true;
     } catch (error) {
@@ -549,6 +673,7 @@ export class Studio {
             await this.store.change((s: Json) => {
               const i = findDraft(s, draft.id);
               if (i.instagram) Object.assign(i.instagram, { url: read.url, confirmed_at: nowIso(this.clock()), link_pending: false });
+              addHistory(i, nowIso(this.clock()), 'confirmed', 'Confirmed live on Instagram.', { network: 'instagram', url: read.url });
             });
           } catch (error) {
             this.log(`Instagram read-back for draft ${draft.id} is pending: ${safeError(error)}`);
@@ -576,6 +701,7 @@ export class Studio {
       Object.assign(item, { status: item.type === 'video' ? 'processing' : 'published', published_at: nowIso(this.clock()),
         facebook_id: found.id, facebook_url: found.url, facebook_confirmed_at: nowIso(this.clock()), facebook_link_pending: false, error: null, error_detail: null,
         ...(item.type === 'video' ? { processing_since: nowIso(this.clock()) } : {}) });
+      addHistory(item, nowIso(this.clock()), 'confirmed', 'Found on Facebook: confirmed live.', { network: 'facebook', url: found.url });
       markPosted(state, item);
     });
     if (!andInstagram) return;
@@ -618,6 +744,7 @@ export class Studio {
       }
     }
     await this.confirmFacebook(draft, { id: null, url });
+    await this.note(draft.id, 'owner', 'You marked the post as published on Facebook.', { network: 'facebook', url });
     return null;
   }
 
@@ -639,6 +766,7 @@ export class Studio {
       item.error_detail = null;
       item.scheduled_at = null;
       if (item.instagram?.reason === 'facebook_uncertain') delete item.instagram;
+      addHistory(item, nowIso(this.clock()), 'retry', 'You chose to try Facebook again (the post was not found on the page).', { network: 'facebook' });
     });
     return { found: false };
   }
@@ -672,6 +800,7 @@ export class Studio {
         const item = findDraft(s, found.id);
         item.attempt_id = attempt;
         item.sent_at = item.sent_at ?? nowIso(this.clock());
+        addHistory(item, nowIso(this.clock()), 'retry', `Trying ${network === 'instagram' ? 'Instagram' : 'Facebook'} again.`, { attempt_id: attempt, network: network as Network });
         return structuredClone(item);
       });
       const media = await this.getMedia();
@@ -725,6 +854,14 @@ export class Studio {
     await this.store.change((state: Json) => {
       const item = findDraft(state, draft.id);
       item.instagram = record;
+      if (record.status !== 'skipped') {
+        const text = record.status === 'published' ? `Instagram accepted the post (id ${record.id}).`
+          : record.status === 'processing' ? 'Instagram accepted the video and is processing it.'
+          : `Instagram ${record.status === 'uncertain' ? 'did not answer clearly' : 'refused the post'}: ${record.error}`;
+        addHistory(item, nowIso(this.clock()), 'instagram_answer', text, { attempt_id: draft.attempt_id, network: 'instagram' });
+        if (record.status === 'published' && record.confirmed_at)
+          addHistory(item, nowIso(this.clock()), 'confirmed', 'Confirmed live on Instagram.', { network: 'instagram', url: record.url });
+      }
       if (!alone) return; // Facebook already set the post's status; this is only a warning.
       if (record.status === 'published' || record.status === 'processing') {
         Object.assign(item, { status: record.status, published_at: nowIso(this.clock()) });
@@ -782,6 +919,9 @@ export class Studio {
         const item = findDraft(current, draft.id);
         Object.assign(item.instagram, update);
         delete item.instagram.media_token;
+        addHistory(item, nowIso(this.clock()), 'instagram_answer', update.status === 'published'
+          ? `Instagram finished processing and published the video${update.id ? ` (id ${update.id})` : ''}.`
+          : `Instagram: ${update.error}`, { network: 'instagram', url: update.url });
         if (!draftTargets(item).includes('facebook')) {
           item.status = update.status;
           if (update.status === 'uncertain') item.error = update.error;
@@ -918,11 +1058,13 @@ export class Studio {
       if (network === 'facebook') {
         if (item.status !== 'processing') throw new UserError('This video is no longer processing on Facebook.');
         Object.assign(item, { status: 'published', processing_error: null, facebook_link_pending: false, facebook_confirmed_at: nowIso(this.clock()), ...(url ? { facebook_url: url } : {}) });
+        addHistory(item, nowIso(this.clock()), 'owner', 'You marked the video as live on Facebook.', { network: 'facebook', url });
       } else {
         if (item.instagram?.status !== 'processing') throw new UserError('This video is no longer processing on Instagram.');
         token = item.instagram.media_token ?? null;
         Object.assign(item.instagram, { status: 'published', error: null, check_error: null, link_pending: false, confirmed_at: nowIso(this.clock()), ...(url ? { url } : {}) });
         delete item.instagram.media_token;
+        addHistory(item, nowIso(this.clock()), 'owner', 'You marked the video as live on Instagram.', { network: 'instagram', url });
         if (!draftTargets(item).includes('facebook')) item.status = 'published';
       }
     });
@@ -938,6 +1080,7 @@ export class Studio {
       if (network === 'facebook') {
         if (item.status !== 'processing') throw new UserError('This video is no longer processing on Facebook.');
         Object.assign(item, { status: 'failed', processing_error: null, error: 'You marked this video as failed: Facebook never finished processing it.' });
+        addHistory(item, nowIso(this.clock()), 'owner', 'You marked the video as failed on Facebook.', { network: 'facebook' });
       } else {
         if (item.instagram?.status !== 'processing') throw new UserError('This video is no longer processing on Instagram.');
         token = item.instagram.media_token ?? null;
@@ -945,6 +1088,7 @@ export class Studio {
         Object.assign(item.instagram, { status: 'failed', check_error: null,
           error: 'You marked this video as failed: Instagram never finished processing it. If the Reel appears on Instagram later, remove it by hand.' });
         delete item.instagram.media_token;
+        addHistory(item, nowIso(this.clock()), 'owner', 'You marked the video as failed on Instagram.', { network: 'instagram' });
         if (!draftTargets(item).includes('facebook')) Object.assign(item, { status: 'failed', error: item.instagram.error });
       }
     });
@@ -1016,6 +1160,7 @@ export class Studio {
     if (action === 'regenerate_caption') return this.regenerateCaption(command);
     if (action === 'replace_media') return this.replaceMedia(command);
     if (action === 'publish') return this.publish(command);
+    if (action === 'check_ready') return this.checkReadyCommand(command);
     if (action === 'check_facebook') return this.checkFacebook(command);
     if (action === 'mark_published') return this.markFacebookPublished(command);
     if (action === 'retry_facebook') return this.retryFacebook(command);
@@ -1027,8 +1172,11 @@ export class Studio {
       const date = action === 'schedule_draft' ? parseFuture(command.scheduled_at, this.clock()) : null;
       return this.store.change((state: Json) => {
         const draft = editDraft(state, command, action !== 'cancel_draft');
-        if (action === 'schedule_draft') Object.assign(draft, { status: 'scheduled', scheduled_at: date });
-        else if (action === 'cancel_draft' || draft.status === 'failed') Object.assign(draft, { status: 'draft', scheduled_at: null });
+        if (action === 'schedule_draft') {
+          Object.assign(draft, { status: 'scheduled', scheduled_at: date });
+          addHistory(draft, nowIso(this.clock()), 'scheduled', `Scheduled for ${String(date)}.`);
+        } else if (action === 'cancel_draft') addHistory(draft, nowIso(this.clock()), 'unscheduled', 'Schedule cancelled.');
+        if (action !== 'schedule_draft' && (action === 'cancel_draft' || draft.status === 'failed')) Object.assign(draft, { status: 'draft', scheduled_at: null });
         return draft.id;
       });
     }
@@ -1694,8 +1842,11 @@ export class MediaService {
 /** A studio on `store`. Saved keys win over `env`, and are read again for every command. */
 export function createStudio(store: FileStore, env: Env = process.env, options: StudioOptions = {}): Studio {
   const live = (): Env => effectiveEnv(env);
+  const alert = async (text: string, links: string[]): Promise<void> => {
+    await sendAlert('other', text, links, { env: live(), store });
+  };
   return new Studio(store, async () => {
     const { state } = await store.read();
     return new MediaService(applyModel(loadConfig(live()), state), store, { gatewayUrl: () => live().STUDIO_GATEWAY_URL });
-  }, { env: live, ...options });
+  }, { env: live, keyCheck: true, alert, ...options });
 }

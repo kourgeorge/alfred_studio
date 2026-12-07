@@ -5,7 +5,7 @@ import { fileDetails, uploadFile, uploadedMedia, type FileDetails, type UploadMa
 import { Icon } from '../components/icons.tsx';
 import { number, sourceMessage, t } from '../i18n/i18n.ts';
 import { postTypeLabel, postTypeList, resolvePostType, resolveSource, sourceList } from '../lib/postTypes.ts';
-import { Badge, EmptyState, FacebookLink, Heading, InstagramLink, InstagramResult, LiveStatus, MediaPreview, NetworkBadges, NetworkIcon, ProcessingActions, RetryNetworkButtons, TypeIcon, networkNames } from '../components/Shared.tsx';
+import { Badge, EmptyState, FacebookLink, Heading, InstagramLink, InstagramResult, LiveStatus, MediaPreview, NetworkBadges, NetworkIcon, PostHistory, ProcessingActions, ReadyCheck, RetryNetworkButtons, TypeIcon, networkNames } from '../components/Shared.tsx';
 import { NetworkChoices } from '../components/NetworkChoices.tsx';
 import { studioProfile } from '../components/Layout.tsx';
 import { SourceSelect } from '../components/ScheduleForm.tsx';
@@ -388,6 +388,8 @@ export function Create(): ReactElement {
               <input id="facebook-link" type="url" dir="ltr" value={fbLink} disabled={dis} onChange={e => setFbLink(e.target.value)} placeholder="https://www.facebook.com/…" /></div>)}
           <ProcessingActions draft={draft} disabled={dis} />
           <RetryNetworkButtons draft={draft} disabled={dis} />
+          <ReadyCheck draft={draft} disabled={dis} />
+          <PostHistory draft={draft} />
           {draft.status === 'scheduled' && <div className="inline-note"><Icon name="calendar" /> {t('Scheduled for {date}', { date: formatDate(draft.scheduled_at) })}</div>}
           {canEdit && (
             <>

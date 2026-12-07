@@ -29,6 +29,20 @@ describe('Facebook commands through the server', () => {
   });
 });
 
+describe('check_ready through the server', () => {
+  it('is accepted for a draft and refused without one', async () => {
+    const dispatched: Json[] = [];
+    const { call, login } = await makeApp({ options: { dispatch: async (command: Json) => { dispatched.push(command); } } });
+    const token = await login();
+    const post = (value: Json) => call('/api/commands', { method: 'POST', token, value });
+    expect((await post({ id: 'cr-0001', action: 'check_ready', draft_id: 'd1' })).statusCode).toBe(204);
+    expect(dispatched).toHaveLength(1);
+    const bad = await post({ id: 'cr-0002', action: 'check_ready' });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.body).toContain('Choose a draft.');
+  });
+});
+
 describe('commands and the runner', () => {
   it('a command is answered at once and then runs in the same process', async () => {
     const ran: Json[] = [];

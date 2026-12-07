@@ -4,7 +4,7 @@
 // waiting list once, and deliverAlerts sends what is waiting. A channel that fails is tried again on the
 // next check; a channel that worked is never sent to twice.
 import { type Env, effectiveEnv } from './secrets.ts';
-import { partialSummary, type Draft } from './state.ts';
+import { partialSummary, addHistory, type Draft } from './state.ts';
 import { botSettings, type SettingsStore } from './telegram.ts';
 import { emailSettings, sendEmail, gmailTransport, type TransportFactory } from './email.ts';
 
@@ -92,7 +92,7 @@ export interface AlertStore { read(): Promise<{ state: Json }>; readText?(file: 
 
 const oneLine = (text: unknown, max = 200): string => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
-export interface Pending { key: string; kind: AlertKind; text: Record<Lang, string>; links: string[] }
+export interface Pending { key: string; kind: AlertKind; text: Record<Lang, string>; links: string[]; draftId?: string }
 /** An alert waiting in the saved state until every set-up channel has it. */
 interface Queued extends Pending { sent: Channel[]; tries: number }
 
@@ -131,7 +131,7 @@ function pendingAlerts(state: Json, now: Date, env: Env): Pending[] {
       const liveHe = live.map(item => `${item.network === 'instagram' ? 'אינסטגרם' : 'פייסבוק'} פורסם${item.url ? ` (${item.url})` : ''}`).join(', ');
       const partEn = live.length ? `Partly published: ${liveEn}. ${where} ${unclear ? 'is not confirmed' : 'failed'}.\n` : '';
       const partHe = live.length ? `פורסם חלקית: ${liveHe}. ${he} ${unclear ? 'לא אושר' : 'נכשל'}.\n` : '';
-      return { key, kind: unclear ? 'post_unclear' : 'post_failed', text: { en: partEn + en, he: partHe + hebrew },
+      return { key, draftId: String(draft.id), kind: unclear ? 'post_unclear' : 'post_failed', text: { en: partEn + en, he: partHe + hebrew },
         links: [...live.map(item => item.url ?? ''), ...(unclear ? [facebookPage(env), studio] : [studio])] };
     };
     // A Facebook publish error is saved as "uncertain" (with an error), so it counts as a failure too.
@@ -168,7 +168,7 @@ function pendingAlerts(state: Json, now: Date, env: Env): Pending[] {
       if (draft.facebook_link_pending || (ig?.status === 'published' && ig.link_pending)) continue;
       const fb = oneLine(draft.facebook_url, 300);
       const igUrl = ig?.status === 'published' ? oneLine(ig.url, 300) : '';
-      found.push({ key: `published:${draft.id}:${draft.attempt_id ?? ''}`, kind: 'post_published',
+      found.push({ key: `published:${draft.id}:${draft.attempt_id ?? ''}`, draftId: String(draft.id), kind: 'post_published',
         text: { en: `A post was published${fb ? ' on Facebook' : ''}${igUrl ? (fb ? ' and Instagram' : ' on Instagram') : ''}.\n${post('en')}`.trim(),
           he: `פוסט פורסם${fb ? ' בפייסבוק' : ''}${igUrl ? (fb ? ' ובאינסטגרם' : ' באינסטגרם') : ''}.\n${post('he')}`.trim() },
         links: [fb, igUrl] });
@@ -193,6 +193,10 @@ export function queueAlerts(state: Json, items: Pending[]): number {
   const fresh = items.filter(item => !told.includes(item.key));
   if (!fresh.length) return 0;
   state.alerted = [...told, ...fresh.map(item => item.key)].slice(-500);
+  for (const item of fresh) {
+    const draft = item.draftId ? ((state.drafts ?? []) as Json[]).find(d => d.id === item.draftId) : undefined;
+    if (draft) addHistory(draft, new Date().toISOString(), 'alert', `Alert sent to the owner: ${item.kind.replace(/_/g, ' ')}.`);
+  }
   state.alert_outbox = [...(state.alert_outbox ?? []), ...fresh.map(item => ({ ...item, sent: [], tries: 0 }))].slice(-60);
   return fresh.length;
 }
