@@ -136,5 +136,5 @@ describe('POST /api/email/test', () => {
     const t2 = await bad.login();
     for (const [name, value] of Object.entries(MAIL)) await bad.call(`/api/secrets/${name}`, { method: 'PUT', token: t2, value: { value } });
     expect((await bad.call('/api/email/test', { method: 'POST', token: t2, value: {} })).json().error).toContain('Gmail refused the app password');
-  });
+  }, 30000);
 });

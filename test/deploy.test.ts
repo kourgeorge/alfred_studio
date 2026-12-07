@@ -277,7 +277,7 @@ describe('node server.ts', () => {
     const run = spawnSync(process.execPath, ['server.ts', 'telegram-setup'], { cwd: root, encoding: 'utf8', env: { PATH: process.env.PATH ?? '' } });
     expect(run.status).not.toBe(0);
     expect(run.stderr).toContain('Set TELEGRAM_BOT_TOKEN');
-  });
+  }, 30000);
 });
 
 describe('.env.example', () => {

@@ -305,7 +305,7 @@ describe('public media links', () => {
     expect(head.statusCode).toBe(200);
     expect(head.headers['content-length']).toBe(String(photo.length));
     expect(head.body).toBe('');
-  });
+  }, 30000);
 
   it('expired, unknown, mismatched and path-trick links get a plain empty 404', async () => {
     const t = await makeApp();

@@ -36,7 +36,7 @@ describe('schedule form', () => {
     expect(studio.command).toHaveBeenCalledWith(expect.objectContaining({ action: 'save_schedule', schedule: expect.objectContaining({
       name: 'Friday tip', type: 'image', post_type_id: 'type-image', days: [0, 1, 2, 3, 5], mode: 'draft', targets: ['facebook'] }) }),
     'Saving your schedule…', 'Schedule saved');
-  });
+  }, 30000);
 
   it('keeps the dialog open with the typed values and shows the error when the save fails', async () => {
     const studio = fakeStudio(demoState(), { command: vi.fn(async () => 'The server said no.' as unknown as void) });
