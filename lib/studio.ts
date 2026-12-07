@@ -24,6 +24,8 @@ export const PROMPT_TYPES = [...POST_TYPES, 'news_selection'] as const;
 export const CONNECTION_SETTINGS_ERROR = 'Save the Facebook page access token, the Facebook page ID and the OpenAI API key, '
   + 'then test the connection again.';
 const LINK_WAIT = 24 * 3600 * 1000;
+export const STUCK_PUBLISH_AFTER = 5 * 60 * 1000;
+const RESTART_REASON = 'The server restarted while posting.';
 export const STATS_WINDOW = 30 * 24 * 3600 * 1000;
 export const STATS_EVERY = 3 * 3600 * 1000;
 export const IG_UNCERTAIN = ' Check Instagram before taking any further action. This post will not be retried automatically.';
@@ -35,7 +37,7 @@ export interface StudioStore {
 }
 
 /** What the studio uses from MediaService. Tests pass fakes. */
-export type StudioMedia = Pick<MediaService, 'config' | 'findFacebookPost' | 'readFacebookPost' | 'readInstagramPost' | 'prepare' | 'prepareUpload' | 'regenerateText' | 'prepareUploadText' | 'checkUpload'
+export type StudioMedia = Pick<MediaService, 'config' | 'findFacebookPost' | 'findInstagramPost' | 'readFacebookPost' | 'readInstagramPost' | 'prepare' | 'prepareUpload' | 'regenerateText' | 'prepareUploadText' | 'checkUpload'
   | 'instagramCaption' | 'download' | 'publish' | 'videoStatus' | 'publishInstagram' | 'finishInstagram'
   | 'instagramStatus' | 'instagramStats' | 'removeMedia'>;
 
@@ -108,6 +110,9 @@ export class Studio {
   private checkConnection: typeof realCheckConnection;
   private store: StudioStore;
   private mediaFactory: () => StudioMedia | Promise<StudioMedia>;
+
+  /** Drafts being published by this process right now. */
+  private active = new Set<string>();
 
   constructor(store: StudioStore, mediaFactory: () => StudioMedia | Promise<StudioMedia>, options: StudioOptions = {}) {
     this.store = store;
@@ -270,11 +275,23 @@ export class Studio {
   }
 
   async publish(command: Json): Promise<string> {
+    const attempt = String(command.id ?? '');
+    let retry = false;
     const draft: Json = await this.store.change((state: Json) => {
       const item = editDraft(state, command);
-      Object.assign(item, { status: 'preparing', scheduled_at: null, attempt_id: command.id });
+      retry = Boolean(item.sent_at); // An earlier attempt may have reached the network.
+      Object.assign(item, { status: 'preparing', scheduled_at: null, attempt_id: command.id, stage_at: nowIso(this.clock()) });
       return structuredClone(item);
     });
+    this.active.add(String(draft.id));
+    try {
+      return await this.publishAttempt(draft, attempt, retry);
+    } finally {
+      this.active.delete(String(draft.id));
+    }
+  }
+
+  private async publishAttempt(draft: Json, attempt: string, retry: boolean): Promise<string> {
     const media = await this.getMedia();
     await this.step('Checking the photo or video…');
     // Download and verify before entering the potentially ambiguous API phase.
@@ -287,14 +304,28 @@ export class Studio {
         error: 'Could not verify the source media. Check the original file and generate a fresh draft if it changed.' }));
       throw error;
     }
-    await this.store.change((state: Json) => { findDraft(state, draft.id).status = 'publishing'; });
     const targets = draftTargets(draft);
-    if (targets.includes('facebook')) await this.step('Publishing to Facebook…');
-    if (targets.includes('facebook')) await this.publishFacebook(media, draft, data, targets.includes('instagram'));
+    let facebookDone = false;
+    // A post that was sent before may already be on the page: look first, so it is never posted twice.
+    if (retry && targets.includes('facebook')) facebookDone = await this.guardFacebook(media, draft, attempt);
+    await this.store.change((state: Json) => {
+      const item = findDraft(state, draft.id);
+      if (!facebookDone) item.status = 'publishing';
+      item.stage_at = nowIso(this.clock());
+      item.sent_at = nowIso(this.clock());
+    });
+    this.log(`[attempt ${attempt}] Publishing draft ${draft.id}.`);
+    if (targets.includes('facebook') && !facebookDone) {
+      await this.step('Publishing to Facebook…');
+      await this.publishFacebook(media, draft, data, targets.includes('instagram'), attempt);
+    }
     if (targets.includes('instagram')) {
       // Facebook's result is already saved; an Instagram problem never undoes it.
-      await this.step('Publishing to Instagram…');
-      await this.publishInstagram(media, draft, data, !targets.includes('facebook'));
+      const there = retry && draft.type !== 'news' && await this.guardInstagram(media, draft, attempt, !targets.includes('facebook'));
+      if (!there) {
+        await this.step('Publishing to Instagram…');
+        await this.publishInstagram(media, draft, data, !targets.includes('facebook'));
+      }
     }
     if (draft.type === 'video') {
       await this.refreshVideos();
@@ -303,7 +334,143 @@ export class Studio {
     return draft.id;
   }
 
-  private async publishFacebook(media: StudioMedia, draft: Json, data: Uint8Array, instagramNext: boolean): Promise<void> {
+  /** Look for an earlier copy on the page. True when found: it is saved as published and must not be posted again. */
+  private async guardFacebook(media: StudioMedia, draft: Json, attempt: string): Promise<boolean> {
+    await this.step('Looking for an earlier copy on your Facebook page…');
+    const since = new Date((parseIso(draft.sent_at)?.date ?? this.clock()).getTime() - 24 * 3600 * 1000);
+    let post: { id: string; url: string | null } | null;
+    try {
+      post = await media.findFacebookPost(draft, since);
+    } catch (error) {
+      const reason = safeError(error);
+      this.log(`[attempt ${attempt}] Could not check the page before posting draft ${draft.id}: ${reason}`);
+      await this.store.change((state: Json) => Object.assign(findDraft(state, draft.id), {
+        status: 'uncertain', uncertain_at: nowIso(this.clock()),
+        error: 'Could not check your Facebook page for an earlier copy, so nothing was posted again. Check the page, then choose what to do.',
+        error_detail: reason }));
+      throw error;
+    }
+    if (!post) return false;
+    this.log(`[attempt ${attempt}] Draft ${draft.id} is already on Facebook (${post.id}); not posting again.`);
+    await this.store.change((state: Json) => { Object.assign(findDraft(state, draft.id), { status: 'uncertain', uncertain_at: nowIso(this.clock()) }); });
+    await this.confirmFacebook(draft, post, false);
+    return true;
+  }
+
+  /** Same for Instagram. True when the post is already there (saved as published). */
+  private async guardInstagram(media: StudioMedia, draft: Json, attempt: string, alone: boolean): Promise<boolean> {
+    const { state } = await this.store.read();
+    if (findDraft(state, draft.id).instagram?.status === 'published') return true;
+    await this.step('Looking for an earlier copy on your Instagram account…');
+    const since = new Date((parseIso(draft.sent_at)?.date ?? this.clock()).getTime() - 24 * 3600 * 1000);
+    let post: { id: string; url: string | null } | null;
+    try {
+      post = await media.findInstagramPost(draft, since);
+    } catch (error) {
+      const reason = safeError(error);
+      this.log(`[attempt ${attempt}] Could not check Instagram before posting draft ${draft.id}: ${reason}`);
+      const text = `Could not check Instagram for an earlier copy, so nothing was posted again.${IG_UNCERTAIN}`;
+      await this.store.change((s: Json) => {
+        const item = findDraft(s, draft.id);
+        item.instagram = { status: 'uncertain', error: text };
+        if (alone) Object.assign(item, { status: 'uncertain', error: text });
+      });
+      throw error;
+    }
+    if (!post) return false;
+    this.log(`[attempt ${attempt}] Draft ${draft.id} is already on Instagram (${post.id}); not posting again.`);
+    await this.saveFoundInstagram(draft.id, post, alone);
+    return true;
+  }
+
+  private async saveFoundInstagram(draftId: unknown, post: { id: string; url: string | null }, alone: boolean): Promise<void> {
+    await this.store.change((state: Json) => {
+      const item = findDraft(state, draftId);
+      item.instagram = { ...(item.instagram ?? {}), status: 'published', id: post.id, url: post.url, error: null, reason: null,
+        confirmed_at: nowIso(this.clock()), link_pending: false };
+      delete item.instagram.media_token;
+      if (!alone) return;
+      Object.assign(item, { status: 'published', published_at: nowIso(this.clock()), error: null, error_detail: null });
+      markPosted(state, item);
+    });
+  }
+
+  /**
+   * Find posts cut off by a restart: left in preparing or publishing (or Instagram publishing) for a few minutes
+   * with no publish running here. Each is looked for on the page: found means published, otherwise uncertain.
+   * Never throws. Returns how many drafts it moved on.
+   */
+  async recoverStuck(now: Date = this.clock()): Promise<number> {
+    let fixed = 0;
+    try {
+      const { state } = await this.store.read();
+      const old = (value: unknown): boolean => {
+        const at = parseIso(value)?.date;
+        return !at || +now - +at > STUCK_PUBLISH_AFTER;
+      };
+      for (const draft of state.drafts as Json[]) {
+        if (this.active.has(String(draft.id))) continue;
+        const inFlight = ['preparing', 'publishing'].includes(draft.status) && old(draft.stage_at);
+        const igStuck = !inFlight && draft.instagram?.status === 'publishing' && old(draft.instagram.publishing_since);
+        if (!inFlight && !igStuck) continue;
+        try {
+          await this.recoverDraft(draft, inFlight ? 'draft' : 'instagram');
+          fixed++;
+        } catch (error) {
+          this.log(`Recovery of draft ${draft.id} skipped (${errorName(error)}).`);
+        }
+      }
+    } catch (error) {
+      this.log(`Recovery check skipped (${errorName(error)}).`);
+    }
+    return fixed;
+  }
+
+  private async recoverDraft(draft: Json, part: 'draft' | 'instagram'): Promise<void> {
+    const attempt = String(draft.attempt_id ?? '');
+    const reason = RESTART_REASON;
+    const targets = draftTargets(draft);
+    const media = await this.getMedia();
+    const since = new Date((parseIso(draft.stage_at)?.date ?? this.clock()).getTime() - 24 * 3600 * 1000);
+    this.log(`[attempt ${attempt}] Draft ${draft.id} was left ${part === 'draft' ? draft.status : 'publishing on Instagram'}: looking for it on the page.`);
+    let detail: string | null = null;
+    if (part === 'draft' && targets.includes('facebook')) {
+      let post: { id: string; url: string | null } | null = null;
+      try { post = await media.findFacebookPost(draft, since); } catch (error) { detail = safeError(error); }
+      await this.store.change((state: Json) => {
+        const item = findDraft(state, draft.id);
+        if (!['preparing', 'publishing'].includes(item.status)) return;
+        Object.assign(item, { status: 'uncertain', uncertain_at: nowIso(this.clock()), error: reason, error_detail: detail });
+        if (targets.includes('instagram')) item.instagram = { status: 'skipped', reason: 'facebook_uncertain' };
+      });
+      if (post) {
+        this.log(`[attempt ${attempt}] Draft ${draft.id} was found on Facebook (${post.id}): marked published.`);
+        await this.confirmFacebook(draft, post);
+      } else {
+        this.log(`[attempt ${attempt}] Draft ${draft.id} was not found on Facebook: marked uncertain.`);
+      }
+      return;
+    }
+    // Instagram only, or Instagram stuck while publishing.
+    const alone = !targets.includes('facebook');
+    let post: { id: string; url: string | null } | null = null;
+    try { post = await media.findInstagramPost(draft, since); } catch (error) { detail = safeError(error); }
+    if (post) {
+      await this.saveFoundInstagram(draft.id, post, alone);
+      this.log(`[attempt ${attempt}] Draft ${draft.id} was found on Instagram (${post.id}): marked published.`);
+      return;
+    }
+    const text = `${reason}${IG_UNCERTAIN}`;
+    await this.store.change((state: Json) => {
+      const item = findDraft(state, draft.id);
+      if (part === 'draft' && !['preparing', 'publishing'].includes(item.status)) return;
+      item.instagram = { ...(item.instagram ?? {}), status: 'uncertain', error: text };
+      if (alone) Object.assign(item, { status: 'uncertain', uncertain_at: nowIso(this.clock()), error: text, error_detail: detail });
+    });
+    this.log(`[attempt ${attempt}] Draft ${draft.id} was not found on Instagram: marked uncertain.`);
+  }
+
+  private async publishFacebook(media: StudioMedia, draft: Json, data: Uint8Array, instagramNext: boolean, attempt = ''): Promise<void> {
     let result: Json;
     try {
       result = await media.publish(draft, data);
@@ -313,7 +480,7 @@ export class Studio {
       const refused = error instanceof WorkflowError && error.status !== undefined
         && error.status >= 400 && error.status < 500 && error.status !== 408;
       const reason = safeError(error);
-      this.log(`Facebook publish for draft ${draft.id} ${refused ? 'was refused' : 'is unconfirmed'}: ${reason}`);
+      this.log(`[attempt ${attempt || draft.attempt_id}] Facebook publish for draft ${draft.id} ${refused ? 'was refused' : 'is unconfirmed'}: ${reason}`);
       if (refused) {
         await this.store.change((state: Json) => Object.assign(findDraft(state, draft.id), { status: 'failed', error: reason }));
       } else {
@@ -328,7 +495,7 @@ export class Studio {
       throw error;
     }
     // Include the receipt in the log even if the state API later fails.
-    this.log(`Facebook receipt for draft ${draft.id}: ${JSON.stringify(result)}`);
+    this.log(`[attempt ${attempt || draft.attempt_id}] Facebook receipt for draft ${draft.id}: ${JSON.stringify(result)}`);
     const isVideo = draft.type === 'video';
     // Photos answer with a photo id and the page post id; the post id is what can be read back.
     const id = String(isVideo ? result.id : result.post_id || result.id);
@@ -401,7 +568,7 @@ export class Studio {
   }
 
   /** The owner (or the page check) says the post is on Facebook: mark it published, then let Instagram go ahead. */
-  private async confirmFacebook(draft: Json, found: { id: string | null; url: string | null }): Promise<void> {
+  private async confirmFacebook(draft: Json, found: { id: string | null; url: string | null }, andInstagram = true): Promise<void> {
     await this.store.change((state: Json) => {
       const item = findDraft(state, draft.id);
       if (item.status !== 'uncertain') throw new UserError('This post is not waiting for a Facebook check.');
@@ -410,6 +577,7 @@ export class Studio {
         ...(item.type === 'video' ? { processing_since: nowIso(this.clock()) } : {}) });
       markPosted(state, item);
     });
+    if (!andInstagram) return;
     const { state } = await this.store.read();
     const item = findDraft(state, draft.id);
     if (item.instagram?.status === 'skipped' && item.instagram.reason === 'facebook_uncertain' && draftTargets(item).includes('instagram')) {
@@ -454,6 +622,14 @@ export class Studio {
 
   private async retryFacebook(command: Json): Promise<unknown> {
     const draft = await this.uncertainFacebookDraft(command.draft_id);
+    // Look first: if the post is already on the page, do not offer a second one.
+    const at = parseIso(draft.uncertain_at)?.date ?? this.clock();
+    const post = await (await this.getMedia()).findFacebookPost(draft, new Date(at.getTime() - 24 * 3600 * 1000));
+    if (post) {
+      this.log(`[attempt ${draft.attempt_id ?? ''}] Retry of draft ${draft.id}: it is already on Facebook (${post.id}); not posting again.`);
+      await this.confirmFacebook(draft, post);
+      return { found: true, url: post.url };
+    }
     await this.store.change((state: Json) => {
       const item = findDraft(state, draft.id);
       if (item.status !== 'uncertain') throw new UserError('This post is not waiting for a Facebook check.');
@@ -463,7 +639,7 @@ export class Studio {
       item.scheduled_at = null;
       if (item.instagram?.reason === 'facebook_uncertain') delete item.instagram;
     });
-    return null;
+    return { found: false };
   }
 
   private async publishInstagram(media: StudioMedia, draft: Json, data: Uint8Array, alone: boolean): Promise<void> {
@@ -480,7 +656,7 @@ export class Studio {
         result = { status: uncertain ? 'uncertain' : 'failed', error: safeError(error) + (uncertain ? IG_UNCERTAIN : '') };
       }
     }
-    this.log(`Instagram result for draft ${draft.id}: ${result.status} ${result.id || ''}`);
+    this.log(`[attempt ${draft.attempt_id ?? ''}] Instagram result for draft ${draft.id}: ${result.status} ${result.id || ''}`);
     const record: Json = {};
     for (const key of ['status', 'container_id', 'id', 'url', 'error', 'reason']) record[key] = result[key] ?? null;
     if (result.confirmed_at) record.confirmed_at = result.confirmed_at;
@@ -530,7 +706,7 @@ export class Studio {
         const claimed = await this.store.change((current: Json) => {
           const item = findDraft(current, draft.id);
           if (item.instagram?.status !== 'processing') return false;
-          item.instagram.status = 'publishing'; // Stays so if the result is lost: never retried.
+          item.instagram.status = 'publishing'; item.instagram.publishing_since = nowIso(this.clock()); // Stays so if the result is lost: never retried.
           return true;
         });
         if (!claimed) continue;
@@ -1307,6 +1483,26 @@ export class MediaService {
     const link = typeof hit.permalink_url === 'string' ? hit.permalink_url : '';
     const url = link.startsWith('/') ? `https://www.facebook.com${link}` : link || `https://www.facebook.com/${String(hit.id)}`;
     return { id: String(hit.id), url };
+  }
+
+  /** Look through the account's recent Instagram posts for one with this caption. Returns its id and link, or null. */
+  async findInstagramPost(draft: Json, since: Date): Promise<{ id: string; url: string | null } | null> {
+    const c = this.config;
+    if (!c.igUserId) throw new WorkflowError('Instagram account ID (IG_USER_ID) is not set.');
+    const query = new URLSearchParams({ fields: 'id,caption,permalink,timestamp', limit: '50' });
+    const response = await this.deps.fetch(`https://graph.facebook.com/${c.fbGraphVersion}/${c.igUserId}/media?${query}`, {
+      headers: { Authorization: `Bearer ${c.fbPageAccessToken}` }, signal: AbortSignal.timeout(30000) });
+    if (!response.ok) throw new WorkflowError(`Instagram account check failed (${response.status}).`, response.status);
+    const body = (await response.json()) as Json;
+    const norm = (value: unknown): string => String(value ?? '').replace(/\s+/g, ' ').trim();
+    const wanted = norm(draft.instagram_text || draft.text);
+    const hit = ((body.data ?? []) as Json[]).find(post => {
+      if (!wanted || norm(post.caption) !== wanted) return false;
+      const time = Date.parse(String(post.timestamp ?? ''));
+      return !Number.isFinite(time) || time >= since.getTime();
+    });
+    if (!hit) return null;
+    return { id: String(hit.id), url: typeof hit.permalink === 'string' ? hit.permalink : null };
   }
 
   /** Read a published post back from Facebook. Throws when Facebook does not answer or the post is not live. */

@@ -50,10 +50,10 @@ export class Runner {
   private timer: ReturnType<typeof setInterval> | null = null;
   private tail: Promise<void> = Promise.resolve();
   private waiting = 0;
-  private studio: Pick<Studio, 'command' | 'tick'>;
+  private studio: Pick<Studio, 'command' | 'tick'> & Partial<Pick<Studio, 'recoverStuck'>>;
   private store: RunnerStore;
 
-  constructor(studio: Pick<Studio, 'command' | 'tick'>, store: RunnerStore, options: RunnerOptions = {}) {
+  constructor(studio: Pick<Studio, 'command' | 'tick'> & Partial<Pick<Studio, 'recoverStuck'>>, store: RunnerStore, options: RunnerOptions = {}) {
     this.studio = studio;
     this.store = store;
     this.env = options.env ?? (() => process.env);
@@ -153,6 +153,12 @@ export class Runner {
     if (this.busy) return this.tail; // Never two runs at once; the next minute looks again.
     return this.enqueue(async () => {
       const now = this.now();
+      // Posts cut off by a restart: look for them on the page (never throws).
+      try {
+        if (await this.studio.recoverStuck?.(now)) await this.alertSafely();
+      } catch {
+        this.log('Recovery check failed.');
+      }
       let due = false;
       try {
         const { state } = await this.store.read();

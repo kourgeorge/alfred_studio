@@ -409,6 +409,7 @@ describe('a Facebook post that is not confirmed', () => {
     expect(item.error).toContain('code 100');
     expect(item.instagram).toBeUndefined();
     fbFail = false;
+    page([]); // The page is looked at before a second try.
     await publish(item, 'publish-0002');
     expect(saved(draft).status).toBe('published');
   });
@@ -467,6 +468,7 @@ describe('a Facebook post that is not confirmed', () => {
     const draft = addDraft('image', ['facebook', 'instagram']);
     await expect(publish(draft)).rejects.toBeInstanceOf(RunError);
     fbFail = false;
+    page([]);
     await act('retry_facebook', draft);
     expect(saved(draft).instagram).toBeUndefined();
     await publish(saved(draft), 'publish-0002');

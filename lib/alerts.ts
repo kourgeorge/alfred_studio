@@ -113,7 +113,8 @@ function pendingAlerts(state: Json, now: Date, env: Env): Pending[] {
     const caption = oneLine(draft.text, 60);
     const image = oneLine(draft.source?.name, 100);
     const post = (lang: Lang) => [caption && (lang === 'he' ? `פוסט: ${caption}` : `Post: ${caption}`),
-      image && (lang === 'he' ? `תמונה: ${image}` : `Image: ${image}`)].filter(Boolean).join('\n');
+      image && (lang === 'he' ? `תמונה: ${image}` : `Image: ${image}`),
+      draft.attempt_id && (lang === 'he' ? `ניסיון: ${oneLine(draft.attempt_id, 80)}` : `Attempt: ${oneLine(draft.attempt_id, 80)}`)].filter(Boolean).join('\n');
     const problem = (status: string, error: string, key: string, where: 'Facebook' | 'Instagram'): Pending => {
       const unclear = status === 'uncertain';
       const he = where === 'Facebook' ? 'פייסבוק' : 'אינסטגרם';
