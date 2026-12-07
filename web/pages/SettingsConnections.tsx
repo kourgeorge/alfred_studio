@@ -195,12 +195,12 @@ export function AlertsPanel(): ReactElement {
   return (
     <div className="settings-layout"><form className="settings-form" id="alerts-form" onSubmit={save}><section className="panel">
       <div className="section-title"><div><h2>{t('Alerts')}</h2><p>{t('Choose which events notify you, and how much the email says.')}</p></div></div>
-      <table className="alerts-table"><thead><tr><th>{t('Event')}</th><th>{t('Email')}</th><th>Telegram</th></tr></thead>
-        <tbody>{ALERT_EVENTS.map(name => <tr key={name} data-alert-event={name}><td>{labels[name]}</td>
-          {(['email', 'telegram'] as const).map(channel => <td key={channel}>
+      <table className="alerts-table"><thead><tr><th scope="col" className="alert-event">{t('Event')}</th><th scope="col" className="alert-channel">{t('Email')}</th><th scope="col" className="alert-channel">Telegram</th></tr></thead>
+        <tbody>{ALERT_EVENTS.map(name => <tr key={name} data-alert-event={name}><td className="alert-event">{labels[name]}</td>
+          {(['email', 'telegram'] as const).map(channel => <td key={channel} className="alert-channel">
             <input type="checkbox" aria-label={`${labels[name]}: ${channel === 'email' ? t('Email') : 'Telegram'}`} data-channel={channel} checked={draft.events[name][channel]} disabled={blocked} onChange={() => flip(name, channel)} /></td>)}</tr>)}</tbody></table>
-      <label><input type="checkbox" id="alert-reason" checked={draft.reason} disabled={blocked} onChange={() => setDraft(prev => ({ ...prev, reason: !prev.reason }))} /> {t('Include the reason (error) in the email')}</label>
-      <label><input type="checkbox" id="alert-caption" checked={draft.caption} disabled={blocked} onChange={() => setDraft(prev => ({ ...prev, caption: !prev.caption }))} /> {t('Include the caption (first 200 characters)')}</label>
+      <label className="alert-option" htmlFor="alert-reason"><input type="checkbox" id="alert-reason" checked={draft.reason} disabled={blocked} onChange={() => setDraft(prev => ({ ...prev, reason: !prev.reason }))} /> {t('Include the reason (error) in the email')}</label>
+      <label className="alert-option" htmlFor="alert-caption"><input type="checkbox" id="alert-caption" checked={draft.caption} disabled={blocked} onChange={() => setDraft(prev => ({ ...prev, caption: !prev.caption }))} /> {t('Include the caption (first 200 characters)')}</label>
       <p className="field-hint">{t('Links to the post are always included. A daily summary is not available yet.')}</p>
       <div className="settings-save"><span></span>
         <button type="submit" className="btn primary" disabled={blocked || !changed}><Icon name="check" /> {t('Save alert settings')}</button></div>

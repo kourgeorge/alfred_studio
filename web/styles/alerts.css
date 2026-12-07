@@ -1,0 +1,12 @@
+/* Settings > Alerts: small checkboxes, a tidy table, and options with the box next to its label. */
+.alerts-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.alerts-table th, .alerts-table td { padding: 8px 6px; vertical-align: middle; }
+.alerts-table th { font-size: var(--fs-xs); font-weight: 600; color: var(--muted); border-bottom: 1px solid #dfe5d8; }
+.alerts-table .alert-event { text-align: start; overflow-wrap: anywhere; }
+.alerts-table .alert-channel { width: 84px; text-align: center; }
+.alerts-table input[type="checkbox"], .alert-option input[type="checkbox"] {
+  width: 18px; height: 18px; min-height: 0; padding: 0; margin: 0;
+  accent-color: var(--green); cursor: pointer; flex: none;
+}
+.alert-option { justify-content: flex-start; gap: 10px; margin: 12px 0 0; cursor: pointer; }
+@media (max-width: 480px) { .alerts-table .alert-channel { width: 64px; } }

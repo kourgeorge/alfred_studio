@@ -8,6 +8,7 @@ import './styles/notices.css';
 import './styles/mobile.css';
 import './styles/rtl.css';
 import './styles/language-picker.css';
+import './styles/alerts.css';
 
 const root = document.querySelector('#app');
 if (root) createRoot(root).render(<StrictMode><App /></StrictMode>);
